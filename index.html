@@ -71,6 +71,9 @@
             gap:4px; align-self:stretch; overflow:hidden; border:1px dashed transparent; }
   .isle .bchip { flex:0 0 auto; position:relative; font-size:15px; line-height:1; padding:3px 4px;
                    background:none; border:1px solid transparent; cursor:pointer; }
+  /* colour emoji font first: the mono font has its own black ⚡ (and ☀ ✈ …)
+     glyph, which is invisible on the dark bar */
+  .isle .bchip .be { font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif; font-variant-emoji:emoji; }
   .isle .bchip:hover { border-color:var(--edge-hi); background:var(--raised); }
   .isle .bchip.active { border-color:var(--accent); background:var(--accent-bg); }
   .isle .bchip .bd { position:absolute; right:1px; bottom:1px; width:5px; height:5px; }
