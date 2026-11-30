@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""harness-recap — "what are we cooking?" A short synopsis of what this box's
+harness worked on lately, from what it already records: the send log (every
+prompt), the session registry (titles, descriptions, last answers of live and
+closed sessions) and each project's git log. Reads disk only — never talks to
+the running harness, so it works from any folder and any terminal.
+
+  harness-recap              last 7 days, written up by the naming gateway
+  harness-recap 14           last 14 days
+  harness-recap 2 ef         only projects whose name contains "ef"
+  harness-recap --raw        the gathered material, no model pass (use this
+                             from inside a Claude session and summarize it
+                             yourself)
+
+This box only; other fleet machines keep their own logs."""
+import datetime
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent.parent
+REGISTRY = HERE / ".clawd-harness.sessions.json"
+PROMPTS_LOG = HERE / ".clawd-harness.prompts.jsonl"
+ENV_FILE = HERE / ".clawd-harness.env"
+
+PROMPT_CHARS = 280        # one prompt, clipped
+SESSION_PROMPTS = 10      # per session: the first few + the last few
+ANSWER_CHARS = 400
+COMMITS = 12              # commit subjects per project
+MATERIAL_MAX = 60_000     # whole bundle handed to the model
+
+SYS_PROMPT = (
+    "You write a short recap of one developer's recent work for the developer "
+    "himself. The input lists, per project, the sessions he ran (title, "
+    "description, the prompts he typed, the last answer) and the git commits. "
+    "Write plain text, no markdown headers, no preamble, no closing remarks. "
+    "First one or two sentences: the overall picture. Then one line per "
+    "project that had real work, most active first, formatted "
+    "'name: what was done, and what is still open if anything'. Skip projects "
+    "with nothing meaningful. Plain everyday English, short sentences, concrete "
+    "things over generalities. Never invent work that is not in the input. "
+    "Under 250 words.")
+
+
+def clip(text, n):
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def load_env():
+    """Same KEY=VALUE file server.py loads at boot; real env wins."""
+    env = {}
+    try:
+        for line in ENV_FILE.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    env.update({k: v for k, v in os.environ.items() if k.startswith(("BANKR_", "RECAP_"))})
+    return env
+
+
+def git_commits(path, days):
+    try:
+        out = subprocess.run(
+            ["git", "-C", path, "log", f"--since={days}.days", "--no-merges",
+             "--pretty=%s"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [l for l in out.stdout.splitlines() if l.strip()] if out.returncode == 0 else []
+
+
+def gather(days, only=""):
+    cutoff = time.time() - days * 86400
+    try:
+        reg = json.loads(REGISTRY.read_text())
+    except (OSError, ValueError):
+        reg = {}
+    projects = {p["pid"]: p for p in reg.get("projects", []) if p.get("pid")}
+    projects.setdefault("self", {"pid": "self", "name": "clawd-harness", "path": str(HERE)})
+
+    sessions = {}                                   # cid -> row
+    for r in reg.get("closed", []):
+        if r.get("cid"):
+            sessions[r["cid"]] = dict(r, closed=True)
+    for s in reg.get("sessions", []):
+        if s.get("cid"):
+            sessions[s["cid"]] = dict(s, closed=False)
+
+    prompts = {}                                    # pid -> cid -> [text]
+    try:
+        with open(PROMPTS_LOG, errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                    ts = datetime.datetime.strptime(r["ts"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if ts < cutoff or r.get("via") in ("auto", "check"):
+                    continue
+                text = (r.get("text") or "").strip()
+                if not text or text.startswith("/"):
+                    continue
+                prompts.setdefault(r.get("pid") or "?", {}).setdefault(r.get("cid") or "?", []).append(text)
+    except OSError:
+        pass
+
+    # a session that was active in the window but has no logged prompt still counts
+    for cid, s in sessions.items():
+        try:
+            last = float(s.get("last_active") or s.get("closed_at") or 0)
+        except (TypeError, ValueError):
+            last = 0
+        if last >= cutoff and s.get("pid") and int(s.get("prompt_count") or 0) > 0:
+            prompts.setdefault(s["pid"], {}).setdefault(cid, [])
+
+    blocks = []
+    for pid, proj in projects.items():
+        name = proj.get("name") or pid
+        if only and only.lower() not in name.lower():
+            continue
+        by_cid = prompts.get(pid, {})
+        path = proj.get("path") or ""
+        commits = git_commits(path, days) if path and os.path.isdir(path) else []
+        if not by_cid and not commits:
+            continue
+        n_prompts = sum(len(v) for v in by_cid.values())
+        lines = [f"## {name} — {len(by_cid)} sessions, {n_prompts} prompts, {len(commits)} commits"]
+        for cid, texts in sorted(by_cid.items(), key=lambda kv: -len(kv[1])):
+            s = sessions.get(cid, {})
+            title = s.get("title") or clip(s.get("first_prompt") or (texts[0] if texts else ""), 60) or cid[:8]
+            lines.append(f"- session: {title}" + (f" — {clip(s['desc'], 160)}" if s.get("desc") else ""))
+            shown = texts if len(texts) <= SESSION_PROMPTS else texts[:4] + ["…"] + texts[-(SESSION_PROMPTS - 4):]
+            lines += [f"    > {clip(t, PROMPT_CHARS)}" for t in shown]
+            answer = s.get("last_answer") or s.get("tldr_text")
+            if answer:
+                lines.append(f"    last answer: {clip(answer, ANSWER_CHARS)}")
+        if commits:
+            lines.append("- commits:")
+            lines += [f"    * {clip(c, 200)}" for c in commits[:COMMITS]]
+            if len(commits) > COMMITS:
+                lines.append(f"    * … and {len(commits) - COMMITS} more")
+        blocks.append((n_prompts + len(commits), "\n".join(lines)))
+
+    blocks.sort(key=lambda b: -b[0])
+    out, size = [], 0
+    for _, b in blocks:                             # busiest first; quiet tail drops if over budget
+        if size + len(b) > MATERIAL_MAX:
+            out.append(f"(… {len(blocks) - len(out)} quieter projects left out)")
+            break
+        out.append(b)
+        size += len(b)
+    return "\n\n".join(out)
+
+
+def summarize(material, days, env):
+    key, base = env.get("BANKR_API_KEY", ""), env.get("BANKR_BASE_URL", "").rstrip("/")
+    if not (key and base):
+        return None
+    api = env.get("BANKR_API", "openai").lower()
+    user = f"Window: the last {days} days.\n\n{material}"
+    models = [m for m in (env.get("RECAP_MODEL"), "claude-haiku-4.5", env.get("BANKR_MODEL")) if m]
+    for model in dict.fromkeys(models):
+        try:
+            if api == "anthropic":
+                url = f"{base}/v1/messages"
+                body = {"model": model, "max_tokens": 900, "system": SYS_PROMPT,
+                        "messages": [{"role": "user", "content": user}]}
+                headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+            else:
+                url = f"{base}/chat/completions"
+                body = {"model": model, "max_tokens": 900, "temperature": 0.3,
+                        "messages": [{"role": "system", "content": SYS_PROMPT},
+                                     {"role": "user", "content": user}]}
+                headers = {"X-API-Key": key} if api == "bankr" else {"Authorization": f"Bearer {key}"}
+            headers["content-type"] = "application/json"
+            req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                payload = json.loads(resp.read().decode())
+            if api == "anthropic":
+                text = "".join(b.get("text", "") for b in payload.get("content") or [] if isinstance(b, dict))
+            else:
+                text = (((payload.get("choices") or [{}])[0]).get("message") or {}).get("content", "")
+            if text and text.strip():
+                return text.strip()
+        except Exception as e:
+            print(f"harness-recap: {model} failed ({e})", file=sys.stderr)
+    return None
+
+
+def main(argv):
+    raw, days, only = False, 7.0, ""
+    for a in argv:
+        if a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        if a == "--raw":
+            raw = True
+        else:
+            try:
+                days = float(a)
+            except ValueError:
+                only = a
+    days = int(days) if days == int(days) else days
+    material = gather(days, only)
+    if not material:
+        print(f"Nothing recorded in the last {days} days.")
+        return 0
+    if raw:
+        print(material)
+        return 0
+    text = summarize(material, days, load_env())
+    if text is None:
+        print("harness-recap: no model answer — here is the raw material", file=sys.stderr)
+        text = material
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
