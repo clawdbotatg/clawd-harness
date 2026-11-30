@@ -4877,10 +4877,11 @@ class ClaudeSession:
                                     "busy": self.busy, "waiting": self.waiting,
                                     "tool": self.last_tool, "data": data})
         if ev in ("PreToolUse", "PostToolUse") \
-                and before == (self.busy, self.waiting, self.last_tool):
-            # A tool call that changed no status (the `hook` frame above
-            # already carried it): a long turn fires dozens a second, and each
-            # full list rebuild repaints every viewer. Coalesce those.
+                and before[:2] == (self.busy, self.waiting):
+            # A tool call that left busy/waiting alone (the `hook` frame above
+            # already carried the tool name): a long turn fires dozens a
+            # second, and each full list rebuild repaints every viewer.
+            # Coalesce those — a new tool name alone is not worth a frame.
             self.manager.broadcast_sessions_soon()
         else:
             self.manager.broadcast_sessions()
@@ -10172,9 +10173,14 @@ class SessionManager:
             self.broadcast_restart()
             self._maybe_restart()                # …and fire if the last turn just ended
 
-    def broadcast_sessions_soon(self, delay=0.3):
+    def broadcast_sessions_soon(self, delay=2.0):
         """broadcast_sessions, at most once per `delay` — for callers whose
-        news can wait a beat. Always fires (trailing edge), never drops."""
+        news can wait a beat. Always fires (trailing edge), never drops.
+        2 s, not 0.3 (Austin, 11-29: mic and new sessions felt seconds slow):
+        with 51 sessions the frame is ~100 KB, and busy sessions fired it
+        3x a second at every open tab — ~500 KB/s each through the relay,
+        and a ping round trip of up to 6 s behind it. Status changes still
+        go out at once; the viewed session's pill rides the `hook` frame."""
         with self.lock:
             if getattr(self, "_sessions_soon", None):
                 return
