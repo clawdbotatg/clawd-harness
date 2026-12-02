@@ -116,6 +116,15 @@ def main():
     check("_LIMIT_MODAL_RE matches the flattened dialog", bool(server._LIMIT_MODAL_RE.search(flat)))
     check("curly-apostrophe variant matches too",
           bool(server._LIMIT_MODAL_RE.search(flat.replace("You've", "You’ve"))))
+    # CLI 2.1.334's question-card wording (12-02: three sessions sat on it)
+    card = "".join(("You've reached your Fable limit for this week. Switch models?"
+                    " Switch to Opus For this session"
+                    " Continue with usage credits Stay on Fable for this session").split())
+    check("question-card variant matches", bool(server._LIMIT_MODAL_RE.search(card)))
+    check("no-headline variant matches", bool(server._LIMIT_MODAL_RE.search(
+        "Fable5.2nowrunsonusagecredits.Switchmodels?")))
+    check("a plain session banner still isn't a modal", not server._LIMIT_MODAL_RE.search(
+        "You'vehityoursessionlimit·resets3pm"))
 
     print("scan behavior:")
     s = fake_session()

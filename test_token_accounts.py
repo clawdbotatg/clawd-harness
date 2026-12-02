@@ -46,6 +46,10 @@ HDRS = {"Anthropic-Ratelimit-Unified-5h-Utilization": "0.06",
         "anthropic-organization-id": "org-1"}
 
 
+# The cadence cases below pin the old 3h spacing; production asks every poll.
+server.TOKEN_FABLE_EVERY = 10800
+
+
 def probes(*answers):
     """Stub _probe_message with canned (status, headers); records models."""
     calls, it = [], iter(answers)
@@ -109,6 +113,42 @@ def test_fable_refused_falls_back_to_haiku_for_numbers():
     assert calls == [server.FABLE_PROBE_MODEL, server.PROBE_MODEL]
     assert ident["fable"] is None and pct == 19.0
     assert cache["fable_at"]                   # refusal counts as checked
+
+
+OI = "anthropic-ratelimit-unified-7d_oi-"
+
+
+@case
+def test_fable_allowance_window_from_the_fable_probe():
+    """12-02: Fable ran out at 7d 52% and the router never knew — only a
+    Fable request's headers carry the included-Fable number."""
+    reset = str(int(time.time()) + 86400)
+    cache = {}
+    server.TOKEN_FABLE_EVERY = 0               # production: Fable every poll
+    try:
+        _allowance_cases(cache, reset)
+    finally:
+        server.TOKEN_FABLE_EVERY = 10800
+
+
+def _allowance_cases(cache, reset):
+    probes((200, {**HDRS, OI + "utilization": "0.97", OI + "reset": reset}))
+    pct, windows, _ = server._fetch_usage_token(TOK, cache, want_ident=True)
+    assert pct == 97.0 and windows[-1]["label"] == "7d fable", (pct, windows)
+    assert server._has_fable_window({"windows": windows})
+    # refused (credits off): the 429 still names the number, haiku fills the rest
+    calls = probes((429, {OI + "utilization": "1.0", OI + "reset": reset}), (200, HDRS))
+    pct, windows, _ = server._fetch_usage_token(TOK, cache, want_ident=True)
+    assert calls == [server.FABLE_PROBE_MODEL, server.PROBE_MODEL]
+    assert pct == 100.0 and [w["label"] for w in windows] == ["5h", "7d", "7d fable"]
+    # spent: never re-ask Fable before the reset (credits-on plans bill it)
+    calls = probes((200, HDRS))
+    pct, _ = server._fetch_usage_token(TOK, cache)
+    assert calls == [server.PROBE_MODEL] and pct == 100.0
+    cache["oi"]["resets"] = "2020-01-01T00:00:00+00:00"   # the week rolled over
+    calls = probes((200, {**HDRS, OI + "utilization": "0.0", OI + "reset": reset}))
+    pct, _ = server._fetch_usage_token(TOK, cache)
+    assert calls == [server.FABLE_PROBE_MODEL] and pct == 19.0
 
 
 @case

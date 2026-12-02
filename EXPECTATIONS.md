@@ -64,6 +64,23 @@ pool and drain it hard while other pools sit half-empty — that's the policy
 working. The 🧠 page's "router →" line says which; the log's switch line says
 why (`weekly resets Nh sooner — spend it before it's forfeited`).
 
+**Fable has its own weekly allowance, and it is the one that runs out
+first.** *(Added 2026-12-02. Austin: "I have four subscriptions… switch to the
+one with the most headroom… what I don't want is to pay API rates.")* A plan's
+included Fable use ends at about **half** its weekly window — five walls in a
+row landed at 7d 51–56%. The router only read the weekly number, called that
+pool cool, and kept every session on it until the CLI asked "switch models or
+continue on usage credits?" in each one. "Continue" there is **paid** (usage
+credits), not the subscription. Now the poller asks for Fable on every poll
+and reads the allowance itself (`7d fable` on the account card, from the
+`7d_oi` response headers). It counts like any other window: at `SUB_HOT`
+(97%) the pool gets no new sessions and idle ones move off, **before** the
+dialog. If the dialog still shows up, any wording of it moves the session.
+Promise: **you should never have to answer that dialog while another
+subscription has Fable left.** If you do, it's a bug — bring the log line.
+Money guard that needs no code: turn usage credits off for the org at
+claude.ai → Settings → Usage; then "continue" cannot bill.
+
 **Eligibility has a prerequisite: the pool's plan must be able to do the
 work.** *(Added 2026-08-09, after the slop@buidlguidl.com org changed to an
 Opus-only plan and the router — which reads nothing but percentages — kept

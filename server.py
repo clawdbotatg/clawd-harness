@@ -1404,9 +1404,15 @@ _LIMIT_BANNER_RE = re.compile(
 # is matched against _flat_pty (whitespace-stripped) text instead. It demands
 # the credits/weekly context, not just the headline; and like the banner it is
 # confirm-gated by rescue_limit_wall, so quoted text on a cool pool is a no-op.
+# CLI 2.1.334 (2026-12) also asks it as a question card — headline ending
+# "… limit for this week. Switch models?" with a continue-on-credits option —
+# which carried none of the three older context words: three sessions sat on
+# it at 7d 52% on 12-02 (banner needle only → gated on the percentage → no-op).
 _LIMIT_MODAL_RE = re.compile(
     r"you.?vereachedyour[a-z0-9.-]{0,32}limit"
-    r".{0,400}?(?:usesusagecredits|usageforthisweek|extrausageforpaid)",
+    r".{0,400}?(?:usesusagecredits|usageforthisweek|extrausageforpaid"
+    r"|switchmodels\?|withusagecredits)"
+    r"|nowrunsonusagecredits\.switchmodels\?",
     re.I | re.S)
 # Raw-byte window the limit scan re-strips each read (the resume-gate lesson:
 # per-chunk flattening leaks half-stripped escapes into the needle). The
@@ -2361,10 +2367,14 @@ def _fetch_usage(config_dir, tok_cache=None, want_ident=False,
 # anthropic-ratelimit-unified-* headers on a 1-token message instead.
 PROBE_URL         = "https://api.anthropic.com/v1/messages"
 PROBE_MODEL       = os.environ.get("PROBE_MODEL", "claude-haiku-4-5-20251001")
-FABLE_PROBE_MODEL = os.environ.get("FABLE_PROBE_MODEL", "claude-fable-5-1")
-# How often the probe asks for Fable instead (the capability gate's evidence —
-# the headers carry no fable window). Must stay under FABLE_STICKY.
-TOKEN_FABLE_EVERY = float(os.environ.get("TOKEN_FABLE_EVERY", "10800"))   # 3h
+FABLE_PROBE_MODEL = os.environ.get("FABLE_PROBE_MODEL", "claude-fable-5-2")
+# How often the probe asks for Fable instead. 0 = every poll (2026-12-02):
+# only a FABLE request's headers carry the included-Fable allowance
+# (`7d_oi`), and that allowance runs out at about HALF the weekly window —
+# five walls in a row landed at 7d 51–56%, which the router read as a cool
+# pool and kept feeding until the CLI's credits dialog stopped every session
+# on it. A haiku probe never shows that number. Must stay under FABLE_STICKY.
+TOKEN_FABLE_EVERY = float(os.environ.get("TOKEN_FABLE_EVERY", "0"))
 
 
 def _probe_message(tok, model):
@@ -2413,6 +2423,28 @@ def _usage_from_headers(headers):
     return worst, windows, h.get("anthropic-organization-id") or ""
 
 
+def _oi_window(headers, now=None):
+    """The included-Fable allowance as a usage window, from a Fable probe's
+    headers (`…-unified-7d_oi-utilization`, "overage included"); None when
+    the response doesn't carry it. Labelled `7d fable` so every reader that
+    already knows the login accounts' model-scoped window (routing's worst-
+    window pct, _has_fable_window, _mark_pool_walled, the account card)
+    treats it the same way."""
+    h = {k.lower(): v for k, v in (headers or {}).items()}
+    try:
+        used = float(h["anthropic-ratelimit-unified-7d_oi-utilization"]) * 100
+    except (KeyError, TypeError, ValueError):
+        return None
+    try:
+        resets = datetime.datetime.fromtimestamp(
+            int(h["anthropic-ratelimit-unified-7d_oi-reset"]),
+            datetime.timezone.utc).isoformat()
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        resets = None
+    return {"key": "seven_day_oi", "label": "7d fable",
+            "used": round(min(used, 100.0), 1), "resets": resets}
+
+
 def _fetch_usage_token(tok, tok_cache=None, want_ident=False):
     """_fetch_usage for a token account (same return contract). Every
     TOKEN_FABLE_EVERY the probe asks for Fable: a 200 sets ident["fable"],
@@ -2423,12 +2455,25 @@ def _fetch_usage_token(tok, tok_cache=None, want_ident=False):
     now = time.time()
     cache = tok_cache if tok_cache is not None else {}
     code = h = fable = None
-    if now - cache.get("fable_at", 0) > TOKEN_FABLE_EVERY:
+    # A spent allowance stays spent until its reset: reuse the reading rather
+    # than re-ask (on a plan with usage credits on, every Fable request past
+    # the allowance is billed — the probe must not be one of them).
+    oi = cache.get("oi")
+    oi_reset = _parse_reset((oi or {}).get("resets"))
+    if oi and (not oi_reset or oi_reset <= now):
+        oi = cache["oi"] = None                  # the week rolled over — ask again
+    spent = bool(oi and oi["used"] >= 100)
+    if not spent and now - cache.get("fable_at", 0) > TOKEN_FABLE_EVERY:
         code, h = _probe_message(tok, FABLE_PROBE_MODEL)
         if code == 200:
             fable = True
         if code not in (None, 401, 429):
             cache["fable_at"] = now
+        # a 429 here is the allowance itself refusing (credits off) and still
+        # names the number; the haiku probe below supplies the other windows
+        seen = _oi_window(h)
+        if seen:
+            oi = cache["oi"] = seen
     if code != 200 and code != 401:
         code, h = _probe_message(tok, PROBE_MODEL)
     if code == 401:
@@ -2440,6 +2485,9 @@ def _fetch_usage_token(tok, tok_cache=None, want_ident=False):
             return RATE_LIMITED
         return None
     pct, windows, org = got
+    if oi:
+        windows.append(dict(oi))
+        pct = max(pct, oi["used"])
     if want_ident:
         return pct, windows, {"email": "", "org": org, "org_name": "",
                               "tier": "", "fable": fable}

@@ -119,9 +119,14 @@ account**:
 - **Usage:** a setup-token only has the inference scope — the usage and profile
   endpoints refuse it. The poller sends a 1-token message and reads the
   `anthropic-ratelimit-unified-{5h,7d}-*` headers + `anthropic-organization-id`
-  (`_fetch_usage_token`). Every `TOKEN_FABLE_EVERY` (3h, under `FABLE_STICKY`)
-  that message asks for Fable: a 200 stamps `fable_seen`, a refusal lets it age
-  out — the capability gate needs no other evidence. 401 = revoked: out of
+  (`_fetch_usage_token`). That message asks for Fable on every poll
+  (`TOKEN_FABLE_EVERY`, 0 since 2026-12-02): a 200 stamps `fable_seen`, and
+  only a Fable request's headers carry `…-7d_oi-utilization`, the included
+  Fable allowance, which becomes the `7d fable` window (`_oi_window`). It runs
+  out near 7d 50%, so without it the router feeds a pool whose Fable is gone.
+  A 429 still names the number (haiku then fills in 5h/7d). At 100% the
+  reading is reused until its reset and Fable is not asked again — on an org
+  with usage credits on, that request would be billed. 401 = revoked: out of
   routing until the env file holds a different token.
 - **Routing:** a token account fronts its org's poll (spends no rotating grant)
   and wins a same-pool tie (`_route_key`'s last term), so new sessions land on
