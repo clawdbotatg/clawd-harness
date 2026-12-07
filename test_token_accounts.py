@@ -197,6 +197,48 @@ def test_installer_merges_in_place():
                                              "sk-ant-oat01-b"})[1] == []
 
 
+@case
+def test_watched_token_is_read_not_routed():
+    """A CLAUDE_WATCH_ token gets a haiku-only reading and never becomes an
+    account, and the installer does not pick its line up."""
+    asked = []
+
+    def probe(tok, model):
+        asked.append((tok, model))
+        return 200, {"anthropic-ratelimit-unified-5h-utilization": "0.25",
+                     "anthropic-ratelimit-unified-7d-utilization": "0.5",
+                     "anthropic-organization-id": "org-w"}
+    server._probe_message = probe
+    server.CLAUDE_WATCH["held"] = TOK
+    try:
+        first = server.watch_usage_meta()
+        assert [w["name"] for w in first] == ["held"], first
+        for _ in range(100):
+            if server._watch_usage["held"]["at"]:
+                break
+            time.sleep(0.02)
+        w = server.watch_usage_meta()[0]
+        assert w["status"] == "ready" and w["pct"] == 50.0, w
+        assert [x["label"] for x in w["windows"]] == ["5h", "7d"], w
+        assert w["org"] == "org-w" and "token" not in str(w) and TOK not in str(w)
+        assert asked == [(TOK, server.PROBE_MODEL)], asked   # one probe, haiku
+        assert "held" not in server.CLAUDE_TOKENS
+        assert not server._dir_token(str(server.ACCOUNTS_DIR / "held"))
+        server._probe_message = lambda tok, model: (401, {})
+        server._watch_usage["held"]["at"] = 0
+        server.watch_usage_meta()
+        for _ in range(100):
+            if server._watch_usage["held"]["at"]:
+                break
+            time.sleep(0.02)
+        assert server.watch_usage_meta()[0]["status"] == "revoked"
+    finally:
+        server.CLAUDE_WATCH.pop("held", None)
+        server._watch_usage.pop("held", None)
+    assert not install_claude_tokens.LINE.match(
+        "CLAUDE_WATCH_HELD=sk-ant-oat01-x")
+
+
 if __name__ == "__main__":
     real = server._probe_message
     failed = 0

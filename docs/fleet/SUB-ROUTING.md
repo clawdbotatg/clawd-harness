@@ -133,6 +133,12 @@ account**:
   tokens and the old logins just expire. `test_token_accounts.py`.
 - **Renew** (a year on, or a 401): Austin mints new tokens, republishes the
   skill, re-runs the install on each box.
+- **Watched tokens** (2026-12-07): a `CLAUDE_WATCH_<NAME>=sk-ant-oat01-…`
+  line is a plan the box shows and never spends (one Austin holds for
+  someone else). No account, no routing, no session gets it; the installer
+  skips it. `watch_usage_meta` sends one haiku probe per `WATCH_USAGE_TTL`
+  (1 h) and the panel draws a read-only card from the `accounts` frame's
+  `watch` list.
 
 ## The capability gate — headroom is not the only way a pool goes unusable
 

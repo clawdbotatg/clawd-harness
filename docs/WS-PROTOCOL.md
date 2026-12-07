@@ -158,7 +158,8 @@ resolve; degrades, doesn't break.
 { "type":"sessions", "sessions":[<sessionMeta>...], "current":"<cid|null>" }
 { "type":"accounts", "accounts":[<accountMeta>...], "active":"<name>", "auto":bool,
   "best":"<name|null>",          // what a new session would be routed to right now
-  "codex":<usage|null> }         // the codex plan's usage, read-out only; null when codex isn't signed in
+  "codex":<usage|null>,          // the codex plan's usage, read-out only; null when codex isn't signed in
+  "watch":[{name,status,pct,windows,org,checkedAt,error}] }  // CLAUDE_WATCH_<NAME> tokens: usage shown, never routed to
 { "type":"irons", "irons":[{ "id","title","desc","tags":[..], "pids":[..], "created", "rank" }...] }  // rank-sorted: list order = priority (see ironOrder)
 { "type":"closed", "closed":[{cid,engine,pid,project,session_id,title,desc,account,prompt_count,first_prompt,created,last_active,closed_at,reason,last_answer,resumable}] }   // 🗃️ closed-session history, newest first (every `close`, capped at CLOSED_MAX, persisted); on `list` and on every change. `reason`: "closed" | "project gone" | "wrapped" (📑 closed itself; `last_answer` = its TLDR, ≤280 chars). `resumable`=false = no conversation to resume (reopen starts fresh).
 { "type":"todos", ... }   // 🔥 iron to-do lists

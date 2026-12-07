@@ -1392,6 +1392,7 @@
   /* the codex plan card: same shape as a claude one, green edge so you never
      mistake which engine's meter you're reading */
   .acct.codexacct { border-left:2px solid var(--codex); }
+  .acct.watchacct { border-left:2px dashed var(--dim); }
   .acct.codexacct .aname { color:var(--codex); }
   /* engine badge on a session chip/card — only ever shown for non-claude, so
      the default engine stays visually silent */
@@ -5854,6 +5855,56 @@ function windowRow(w) {
 // "use this plan" / "next spawn" / remove — nothing here is a routing input.
 // It answers one question: how much codex have I got left? Absent (null) when
 // codex isn't signed in on that box, so the card simply doesn't appear.
+// A watched token (CLAUDE_WATCH_<NAME> on that box): a plan the harness shows
+// and never spends. READ-ONLY like the codex card: no "use", no sessions, not
+// a routing input. `note` is the roll-up's "which box read it" suffix.
+function watchCard(wx, note) {
+  const card = document.createElement('div');
+  card.className = 'acct watchacct';
+  const row = document.createElement('div'); row.className = 'arow2';
+  const id = document.createElement('div'); id.className = 'aid';
+  const nm = document.createElement('div'); nm.className = 'aname';
+  nm.textContent = '👁 ' + wx.name;
+  const mail = document.createElement('div'); mail.className = 'amail';
+  mail.textContent = wx.status === 'revoked' ? '⚠ token revoked or expired'
+                   : 'watched token';
+  if (wx.status === 'revoked') mail.style.color = 'var(--err)';
+  if (wx.org) mail.title = 'org ' + wx.org;
+  id.appendChild(nm); id.appendChild(mail);
+  row.appendChild(id);
+  const bw = document.createElement('div'); bw.className = 'abigwrap';
+  const big = document.createElement('div'); big.className = 'abig';
+  const lbl = document.createElement('div'); lbl.className = 'abiglbl';
+  if (typeof wx.pct === 'number') {
+    const left = Math.max(0, 100 - wx.pct);
+    big.style.color = leftColor(left);
+    big.textContent = `${Math.round(left)}%`;
+    lbl.textContent = 'headroom';
+  } else {
+    big.textContent = wx.status === 'revoked' ? '⚠' : '…';
+    lbl.textContent = wx.status === 'revoked' ? 'revoked' : 'no reading yet';
+    bw.title = wx.error || 'first reading pending';
+  }
+  bw.appendChild(big); bw.appendChild(lbl);
+  row.appendChild(bw);
+  card.appendChild(row);
+  (wx.windows || []).forEach(w => card.appendChild(windowRow(w)));
+  const act = document.createElement('div'); act.className = 'actrow';
+  const tag = document.createElement('span');
+  tag.className = 'scount'; tag.textContent = 'not routed';
+  tag.title = 'shown only: no session ever runs on this plan. The reading '
+            + 'costs one 1-token message an hour.';
+  act.appendChild(tag);
+  if (wx.checkedAt) {
+    const chk = document.createElement('span');
+    chk.className = 'scount';
+    chk.textContent = `read ${accountAge(wx.checkedAt)} ago` + (note || '');
+    act.appendChild(chk);
+  }
+  card.appendChild(act);
+  return card;
+}
+
 function renderCodexCard(container, cx, mid) {
   if (!cx) return;
   const card = document.createElement('div');
@@ -6128,6 +6179,7 @@ function renderAccountsPanel(container, info, mid) {
   });
 
   renderCodexCard(container, info.codex, mid);
+  (info.watch || []).forEach(wx => container.appendChild(watchCard(wx)));
 
   // add flow: one tap → a terminal opens → do the claude.ai OAuth there.
   // No label field: the server auto-picks the folder name (sub2, sub3, …),
@@ -6305,6 +6357,14 @@ function renderPlanSummary(body, machines) {
     grid.appendChild(card);
   });
   renderCodexPlanCard(grid, machines);
+  // watched tokens: one card per name, freshest box's reading wins
+  const watched = new Map();
+  machines.forEach(m => ((accountsInfoFor(m.id) || {}).watch || []).forEach(wx => {
+    const cur = watched.get(wx.name);
+    if (!cur || (wx.checkedAt || 0) > (cur.wx.checkedAt || 0))
+      watched.set(wx.name, { wx, machine: (m.name || m.id).replace(/^clawd-/, '') });
+  }));
+  watched.forEach(r => grid.appendChild(watchCard(r.wx, ` · ${r.machine}`)));
   sec.appendChild(grid);
   body.appendChild(sec);
 }

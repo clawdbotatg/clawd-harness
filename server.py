@@ -134,6 +134,18 @@ for _k in [k for k in os.environ if k.startswith("CLAUDE_TOKEN_")]:
     if _n and _v:
         CLAUDE_TOKENS[_n] = _v
 
+# Watched tokens: CLAUDE_WATCH_<NAME>=sk-ant-oat01-… is a subscription the
+# harness SHOWS on the accounts panel and never spends (Austin 12-07: a plan
+# he holds for someone else). It is not an account: no config dir, no
+# routing, no session ever gets it. Its only traffic is watch_usage_meta's
+# 1-token haiku probe, at most once per WATCH_USAGE_TTL.
+CLAUDE_WATCH = {}
+for _k in [k for k in os.environ if k.startswith("CLAUDE_WATCH_")]:
+    _v = os.environ.pop(_k).strip()
+    _n = re.sub(r"[^a-z0-9-]+", "-", _k[len("CLAUDE_WATCH_"):].lower()).strip("-")
+    if _n and _v:
+        CLAUDE_WATCH[_n] = _v
+
 # ── config ──────────────────────────────────────────────────────────────────
 PORT       = int(os.environ.get("PORT", "8787"))
 BIND       = os.environ.get("BIND", "127.0.0.1")  # localhost-only by default.
@@ -2421,6 +2433,55 @@ def _usage_from_headers(headers):
     if not windows:
         return None
     return worst, windows, h.get("anthropic-organization-id") or ""
+
+
+WATCH_USAGE_TTL = float(os.environ.get("WATCH_USAGE_TTL", "3600"))
+_watch_usage = {}                  # name → {"data", "at", "err", "busy"}
+_watch_usage_lock = threading.Lock()
+
+
+def _watch_usage_refresh(name):
+    """One haiku probe on a watched token → its cached reading (blocking;
+    call in a thread). Haiku only: a watched plan is not ours to spend, so
+    the Fable allowance is never asked for."""
+    st = _watch_usage[name]
+    with _watch_usage_lock:
+        if st["busy"]:
+            return
+        st["busy"] = True
+    try:
+        code, h = _probe_message(CLAUDE_WATCH[name], PROBE_MODEL)
+        got = _usage_from_headers(h)
+        if code == 401:
+            st.update(data=None, err="revoked or expired")
+        elif got is None:
+            st.update(err=f"no reading (HTTP {code})" if code else "no answer")
+        else:
+            pct, windows, org = got
+            st.update(data={"pct": round(pct, 1), "windows": windows,
+                            "org": org}, err="")
+    finally:
+        st["at"] = time.time()
+        st["busy"] = False
+
+
+def watch_usage_meta():
+    """The watched tokens' cached usage for the accounts panel, each
+    refreshed in the background once stale. Read-out only, like codex:
+    nothing here is an input to routing."""
+    out = []
+    for name in sorted(CLAUDE_WATCH):
+        st = _watch_usage.setdefault(
+            name, {"data": None, "at": 0.0, "err": "", "busy": False})
+        if time.time() - st["at"] > WATCH_USAGE_TTL and not st["busy"]:
+            threading.Thread(target=_watch_usage_refresh, args=(name,),
+                             daemon=True).start()
+        d = st["data"]
+        out.append({"name": name,
+                    "status": ("revoked" if st["err"].startswith("revoked")
+                               else "ready" if d else "unknown"),
+                    "checkedAt": st["at"], "error": st["err"], **(d or {})})
+    return out
 
 
 def _oi_window(headers, now=None):
@@ -7245,7 +7306,10 @@ class SessionManager:
                     # single-login and outside the router, so this is a
                     # read-out, never an input to routing. None when codex
                     # isn't signed in — the UI then shows no codex card.
-                    "codex": codex_usage_meta()}
+                    "codex": codex_usage_meta(),
+                    # Watched tokens (CLAUDE_WATCH_<NAME>): plans shown here
+                    # and never routed to. [] when the box watches none.
+                    "watch": watch_usage_meta()}
 
     def broadcast_accounts(self):
         self.broadcast_all(self.accounts_meta())
