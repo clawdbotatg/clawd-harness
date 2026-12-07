@@ -139,6 +139,9 @@ account**:
   skips it. `watch_usage_meta` sends one haiku probe per `WATCH_USAGE_TTL`
   (1 h) and the panel draws a read-only card from the `accounts` frame's
   `watch` list.
+  Each reading is also written to `~/.clawd-watch/<name>.json`
+  (`WATCH_USAGE_DIR`) in the registry's account shape, percentages only, for
+  screens that show plans without holding tokens (gizmo's Plans card).
 
 ## The capability gate — headroom is not the only way a pool goes unusable
 

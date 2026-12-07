@@ -2436,6 +2436,11 @@ def _usage_from_headers(headers):
 
 
 WATCH_USAGE_TTL = float(os.environ.get("WATCH_USAGE_TTL", "3600"))
+# Each reading is also written to WATCH_USAGE_DIR/<name>.json in the
+# registry's account shape, so another screen (gizmo's Plans card) can show
+# the plan without holding the token. Percentages only, never a token.
+WATCH_USAGE_DIR = os.environ.get("WATCH_USAGE_DIR",
+                                 str(Path.home() / ".clawd-watch"))
 _watch_usage = {}                  # name → {"data", "at", "err", "busy"}
 _watch_usage_lock = threading.Lock()
 
@@ -2463,6 +2468,28 @@ def _watch_usage_refresh(name):
     finally:
         st["at"] = time.time()
         st["busy"] = False
+    _watch_usage_write(name, st)
+
+
+def _watch_usage_write(name, st):
+    """WATCH_USAGE_DIR/<name>.json ← the reading, as {"accounts": [one]} in
+    the registry's account shape. Best effort: a failed write never costs
+    the panel its card."""
+    d = st["data"] or {}
+    doc = {"accounts": [{
+        "name": name, "email": "", "org": d.get("org", ""), "watch": True,
+        "status": "revoked" if st["err"].startswith("revoked") else
+                  "ready" if d else "unknown",
+        "usage": {"checkedAt": st["at"], "pct": d.get("pct"),
+                  "windows": d.get("windows") or []}}]}
+    try:
+        os.makedirs(WATCH_USAGE_DIR, mode=0o755, exist_ok=True)
+        path = os.path.join(WATCH_USAGE_DIR, f"{name}.json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(doc, f)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        print(f"[watch {name}] usage file not written: {e}", flush=True)
 
 
 def watch_usage_meta():

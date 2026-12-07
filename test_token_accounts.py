@@ -210,6 +210,9 @@ def test_watched_token_is_read_not_routed():
                      "anthropic-organization-id": "org-w"}
     server._probe_message = probe
     server.CLAUDE_WATCH["held"] = TOK
+    import json, os, tempfile
+    server.WATCH_USAGE_DIR = tempfile.mkdtemp()
+    out = os.path.join(server.WATCH_USAGE_DIR, "held.json")
     try:
         first = server.watch_usage_meta()
         assert [w["name"] for w in first] == ["held"], first
@@ -222,6 +225,16 @@ def test_watched_token_is_read_not_routed():
         assert [x["label"] for x in w["windows"]] == ["5h", "7d"], w
         assert w["org"] == "org-w" and "token" not in str(w) and TOK not in str(w)
         assert asked == [(TOK, server.PROBE_MODEL)], asked   # one probe, haiku
+        for _ in range(100):
+            if os.path.exists(out):
+                break
+            time.sleep(0.02)
+        raw = open(out).read()
+        acct = json.loads(raw)["accounts"][0]
+        assert acct["name"] == "held" and acct["status"] == "ready", acct
+        assert [x["key"] for x in acct["usage"]["windows"]] == [
+            "five_hour", "seven_day"], acct
+        assert acct["usage"]["checkedAt"] and TOK not in raw
         assert "held" not in server.CLAUDE_TOKENS
         assert not server._dir_token(str(server.ACCOUNTS_DIR / "held"))
         server._probe_message = lambda tok, model: (401, {})
