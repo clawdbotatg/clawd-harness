@@ -5343,6 +5343,9 @@ function mergeProjects() {
       let g = map.get(key);
       if (!g) { g = { key, name: p.name || '', repoUrl: p.repoUrl || '', kind: p.kind || 'gh', path: p.path || '', upstream: p.upstream || '', pinned: false, lastTouched: 0, emoji: '', emojiVotes: [], machines: [] }; map.set(key, g); }
       if (!g.name && p.name) g.name = p.name;
+      // A worktree or second clone has the same origin under another folder
+      // name. The folder named like the repo titles the card, whichever is read first.
+      if (p.name && p.repoUrl && p.name.toLowerCase() === normRepo(p.repoUrl).split('/').pop()) g.name = p.name;
       if (!g.repoUrl && p.repoUrl) g.repoUrl = p.repoUrl;
       if (!g.upstream && p.upstream) { g.upstream = p.upstream; g.kind = 'external'; }  // any box holding it as external makes the card external
       if (p.emoji) g.emojiVotes.push([mid, p.emoji]);   // each box badges the repo on its own; elected below
