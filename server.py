@@ -3718,9 +3718,14 @@ QWEN_MODEL = os.environ.get("QWEN_MODEL", "qwen4")
 # apart from every account's.
 QWEN_STORE = os.path.abspath(os.path.expanduser(
     os.environ.get("QWEN_STORE", "~/.clawd-qwen")))
-# Read-only by default. A small model with Bash/Edit in a real repo is a risk
-# nobody asked for, and fewer tool definitions is a shorter prompt for a model
-# that reads ~27k tokens before the first word.
+# Two modes, two buttons (Austin, 12-10: "qwen read and qwen write … red or
+# something and dangerous, but possible in an emergency").
+#   qwen        read-only: it can read and search, nothing else. Also a much
+#               shorter prompt (~9k tokens against ~27k), so it answers faster.
+#   qwen-write  every tool, no permission prompts, like the other engines. A
+#               small model editing and running commands in a real repo.
+# The mode is the engine NAME, so it is in the registry row and a resume or
+# restart can never quietly turn a read session into a write one.
 QWEN_TOOLS = os.environ.get("QWEN_TOOLS", "Read,Glob,Grep")
 QWEN_PROBE_TTL = 20.0
 _qwen = {"at": 0.0, "busy": False, "data": None}
@@ -3755,7 +3760,8 @@ def qwen_meta(wait=False):
 def _seed_qwen_store(workdir):
     """A config dir with no login opens on the onboarding screens. Nothing
     signs in here, so write the two answers ourselves: onboarding done, and
-    this folder trusted (the human picked it in the projects layer)."""
+    this folder trusted (the human picked it in the projects layer), and the
+    bypass-mode warning accepted."""
     try:
         os.makedirs(QWEN_STORE, exist_ok=True)
         cfg = Path(QWEN_STORE) / ".claude.json"
@@ -3765,8 +3771,11 @@ def _seed_qwen_store(workdir):
             data = {}
         if not isinstance(data, dict):
             data = {}
-        if not data.get("hasCompletedOnboarding"):
+        if not (data.get("hasCompletedOnboarding")
+                and data.get("bypassPermissionsModeAccepted")):
             data["hasCompletedOnboarding"] = True
+            # the one-time "you are in bypass mode" warning screen
+            data["bypassPermissionsModeAccepted"] = True
             tmp = cfg.with_name(cfg.name + ".seed.tmp")
             tmp.write_text(json.dumps(data, indent=2))
             os.replace(tmp, cfg)
@@ -3779,6 +3788,7 @@ class QwenEngine(ClaudeEngine):
     name, routes_accounts = "qwen", False
     forks = False
     private = True
+    tools, permission = QWEN_TOOLS, "default"   # read-only tools never ask
 
     def argv(self, s):
         if not s.session_id:
@@ -3789,10 +3799,8 @@ class QwenEngine(ClaudeEngine):
                 ("--resume" if s.resuming else "--session-id"), s.session_id,
                 "--settings", s.settings_path,
                 "--model", QWEN_MODEL,
-                "--tools", QWEN_TOOLS,
-                # default mode: the read-only tools never ask, and if
-                # QWEN_TOOLS is widened the model has to ask before it writes
-                "--permission-mode", "default",
+                "--tools", self.tools,
+                "--permission-mode", self.permission,
                 # no MCP servers: each one is more prompt, and a project
                 # .mcp.json would open on an approval screen
                 "--strict-mcp-config"]
@@ -3833,7 +3841,14 @@ class QwenEngine(ClaudeEngine):
             "then start a new session")
 
 
-ENGINES = {"claude": ClaudeEngine(), "codex": CodexEngine(), "qwen": QwenEngine()}
+class QwenWriteEngine(QwenEngine):
+    """🏠 the emergency mode: the local model with every tool and no prompts."""
+    name = "qwen-write"
+    tools, permission = "default", "bypassPermissions"
+
+
+ENGINES = {"claude": ClaudeEngine(), "codex": CodexEngine(),
+           "qwen": QwenEngine(), "qwen-write": QwenWriteEngine()}
 
 
 _codex_help_cache = {}

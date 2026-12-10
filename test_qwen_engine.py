@@ -2,7 +2,7 @@
 """🏠 The qwen engine: the claude CLI pointed at a local llama-server.
 
 What must hold: the child talks to this box and nothing else (no subscription
-token, no tee, no gateway), it runs read-only, it never joins the subscription
+token, no tee, no gateway), it never joins the subscription
 router, and a private session is never handed to a cloud helper (namer, 🔍).
 Spawns nothing and calls no model.
 
@@ -39,8 +39,13 @@ def main():
 
     a = eng.argv(s)
     check("fresh spawn gets a session id", len(s.session_id) == 36 and "--session-id" in a, a)
-    check("read-only tools", a[a.index("--tools") + 1] == "Read,Glob,Grep", a)
-    check("never bypasses permissions", "bypassPermissions" not in a, a)
+    check("read mode: read-only tools", a[a.index("--tools") + 1] == "Read,Glob,Grep", a)
+    check("read mode: never bypasses permissions", "bypassPermissions" not in a, a)
+    w = server.ENGINES["qwen-write"]
+    wa = w.argv(types.SimpleNamespace(resuming=False, session_id="", settings_path="/x"))
+    check("write mode: every tool, no prompts",
+          wa[wa.index("--tools") + 1] == "default" and "bypassPermissions" in wa, wa)
+    check("write mode is private and unrouted too", w.private and not w.routes_accounts)
     check("no MCP servers", "--strict-mcp-config" in a, a)
     s.resuming = True
     check("resume reuses the id", eng.argv(s)[1:3] == ["--resume", s.session_id])
@@ -60,6 +65,7 @@ def main():
     check("alt screen pinned off", env.get("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN") == "1")
     cfg = json.load(open(os.path.join(server.QWEN_STORE, ".claude.json")))
     check("store seeded: onboarding done", cfg.get("hasCompletedOnboarding") is True)
+    check("store seeded: bypass warning accepted", cfg.get("bypassPermissionsModeAccepted") is True)
     check("store seeded: folder trusted",
           any(v.get("hasTrustDialogAccepted") for v in cfg.get("projects", {}).values()), cfg)
     check("transcripts live in the store",

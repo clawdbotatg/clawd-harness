@@ -125,9 +125,11 @@ Read the section for the feature you're touching. Not loaded every session.
   a llama-server on the same box (`QWEN_URL`, default `127.0.0.1:8089`).
 - The **🏠 qwen** button next to `codex` shows only for a machine whose server
   answers. Today that is head.
-- Read-only tools (`QWEN_TOOLS`, default `Read,Glob,Grep`). Its own config dir
+- Two modes, two buttons. **🏠 qwen read** (engine `qwen`): read and search only.
+  **⚠ qwen write** (engine `qwen-write`, red): every tool, no permission prompts,
+  for emergencies. The mode is the engine name, so a resume keeps it. Its own config dir
   (`~/.clawd-qwen`), no subscription login.
 - Private: no namer, TLDR, 🔍 or autopilot for these sessions (`Engine.private`).
   The tab is titled by its first prompt.
-- Slow (about 35 s for a read-and-answer on head) and one request at a time.
+- Slow (about 35 s for a read-and-answer in read mode on head) and one request at a time.
 - Test: `test_qwen_engine.py`.

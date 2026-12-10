@@ -1392,6 +1392,10 @@
   /* 🏠 the local model: only drawn for a machine that has one answering */
   .qwennew:hover { color:#b48ef0; border-color:#b48ef0; }
   .qwennew[hidden] { display:none; }
+  /* the write mode: red, because a small model gets every tool and no prompts */
+  .qwennew.qwenwrite { color:#e06c6c; border-color:#e06c6c; }
+  .qwennew.qwenwrite:hover { color:#fff; background:#a33; border-color:#a33; }
+  .ebadge.ewrite { color:#e06c6c; border-color:#e06c6c; }
   /* the codex plan card: same shape as a claude one, green edge so you never
      mistake which engine's meter you're reading */
   .acct.codexacct { border-left:2px solid var(--codex); }
@@ -7555,7 +7559,7 @@ function engineBadge(s) {
   const e = s && s.engine;
   if (!e || e === 'claude') return null;
   const b = document.createElement('span');
-  b.className = 'ebadge'; b.textContent = e;
+  b.className = 'ebadge' + (e === 'qwen-write' ? ' ewrite' : ''); b.textContent = e;
   b.title = 'this session is driven by ' + e + ', not claude';
   return b;
 }
@@ -7575,26 +7579,30 @@ function codexButton(machineGetter) {
 // 🏠 The local model's spawn button (Austin, 12-10: a private conversation with
 // this machine about one of its folders). Shown only when the machine the
 // session would land on reports a model answering (accounts frame `qwen`), so
-// today it appears on head and nowhere else. Read-only tools; no session text
-// leaves the box (no namer, no TLDR, no 🔍).
+// today it appears on head and nowhere else. No session text
+// leaves the box (no namer, no TLDR, no 🔍). Two modes, two buttons: `qwen read`
+// can only read and search; `qwen write` (red) has every tool and no
+// permission prompts — "dangerous, but possible in an emergency".
 function qwenTargetMachine(machineGetter) {
   if (machineGetter) return machineGetter();
   if (!FLEET) return 'local';
   return newSessionMachine || defaultMachineFor(currentProjectKey) || currentMachine || '';
 }
-function qwenButton(machineGetter) {
+function qwenButton(machineGetter, write) {
   const b = document.createElement('button');
-  b.className = 'codexnew qwennew';
-  b.textContent = '🏠 qwen';
+  b.className = 'codexnew qwennew' + (write ? ' qwenwrite' : '');
+  b.textContent = write ? '⚠ qwen write' : '🏠 qwen read';
   b._sync = () => {
     const q = (accountsInfoFor(qwenTargetMachine(machineGetter)) || {}).qwen;
     b.hidden = !q;
     if (q) b.title = 'private session on the local model (' + (q.model || 'qwen')
       + (q.ctx ? ', ' + Math.round(q.ctx / 1000) + 'k context' : '')
-      + ') — read-only, slow, nothing leaves this machine';
+      + ') — slow, nothing leaves this machine. '
+      + (write ? 'WRITE: it can edit files and run commands with no permission prompts. For emergencies.'
+               : 'READ: it can read and search files, nothing else.');
   };
   b._sync();
-  b.onclick = () => newSession(machineGetter ? machineGetter() : null, 'qwen');
+  b.onclick = () => newSession(machineGetter ? machineGetter() : null, write ? 'qwen-write' : 'qwen');
   return b;
 }
 function syncQwenButtons() {
@@ -7765,7 +7773,7 @@ function renderSessions() {
       star.textContent = starLabel();
       star.title = 'make this the default machine for new sessions in this project';
       star.onclick = () => { setDefaultMachine(currentProjectKey, newSessionMachine); star.textContent = starLabel(); };
-      mrow.append(add, sel, star, codexButton(() => sel.value), qwenButton(() => sel.value));
+      mrow.append(add, sel, star, codexButton(() => sel.value), qwenButton(() => sel.value), qwenButton(() => sel.value, true));
       mrow.addEventListener('focusout', e => {
         if (e.relatedTarget && mrow.contains(e.relatedTarget)) return; // select → ★ stays in-row
         if (!sessionsRepaintDeferred) return;
@@ -7778,7 +7786,7 @@ function renderSessions() {
       const add = document.createElement('button');
       add.id = 'newSession'; add.textContent = '＋  new session';
       add.onclick = () => newSession();
-      row.append(add, codexButton(), qwenButton());
+      row.append(add, codexButton(), qwenButton(), qwenButton(null, true));
       head.appendChild(row);
     }
     // some of this project's sessions are parked on the 📌 board — say so, quietly
