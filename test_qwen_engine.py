@@ -84,6 +84,11 @@ def main():
     finally:
         server.generate_name = old
 
+    rb, wb = eng.banner(s).decode(), w.banner(s).decode()
+    check("banner says local, no billing, and the mode",
+          "LOCAL QWEN" in rb and "no billing" in rb and "READ mode" in rb and "WRITE mode" in wb, rb)
+    check("other engines paint no banner", server.ENGINES["claude"].banner(s) == b"")
+
     server._qwen.update(data=None)
     check("no server → no button", server.qwen_meta() is None)
 

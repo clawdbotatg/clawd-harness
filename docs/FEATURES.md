@@ -132,4 +132,7 @@ Read the section for the feature you're touching. Not loaded every session.
 - Private: no namer, TLDR, 🔍 or autopilot for these sessions (`Engine.private`).
   The tab is titled by its first prompt.
 - Slow (about 35 s for a read-and-answer in read mode on head) and one request at a time.
+- The CLI's own header says "Claude Code … API Usage Billing" and can't be changed,
+  so the harness prints a "LOCAL QWEN · no billing" banner with the mode above it
+  (`QwenEngine.banner`, written to the PTY before the CLI starts).
 - Test: `test_qwen_engine.py`.
