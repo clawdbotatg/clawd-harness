@@ -1389,6 +1389,9 @@
               cursor:pointer; font-family:var(--mono); font-size:12px; padding:0 12px;
               white-space:nowrap; }
   .codexnew:hover { color:var(--codex); border-color:var(--codex); }
+  /* 🏠 the local model: only drawn for a machine that has one answering */
+  .qwennew:hover { color:#b48ef0; border-color:#b48ef0; }
+  .qwennew[hidden] { display:none; }
   /* the codex plan card: same shape as a claude one, green edge so you never
      mistake which engine's meter you're reading */
   .acct.codexacct { border-left:2px solid var(--codex); }
@@ -4051,6 +4054,7 @@ function handleMachineJson(machine, m) {
     const pm = perMachine[machine] || (perMachine[machine] = {});
     pm.accounts = m;
     renderAccountsBody();
+    syncQwenButtons();                   // 🏠 the qwen button follows its machine
     renderSessions();                  // 🔑 card badges name the plan, not the folder label
     refreshSessionTag();               // 🔑 tag names the plan, not the folder label
     return;
@@ -4329,6 +4333,7 @@ function handleJson(m) {
   } else if (m.type === 'accounts') {
     accountsInfo = m;                     // subscription logins + headroom (direct mode)
     renderAccountsBody();                 // repaint the 🧠 overlay if it's open
+    syncQwenButtons();
     renderSessions();                     // 🔑 card badges name the plan, not the folder label
     refreshSessionTag();                  // 🔑 tag names the plan, not the folder label
   } else if (m.type === 'focus') {
@@ -7567,6 +7572,34 @@ function codexButton(machineGetter) {
   b.onclick = () => newSession(machineGetter ? machineGetter() : null, 'codex');
   return b;
 }
+// 🏠 The local model's spawn button (Austin, 12-10: a private conversation with
+// this machine about one of its folders). Shown only when the machine the
+// session would land on reports a model answering (accounts frame `qwen`), so
+// today it appears on head and nowhere else. Read-only tools; no session text
+// leaves the box (no namer, no TLDR, no 🔍).
+function qwenTargetMachine(machineGetter) {
+  if (machineGetter) return machineGetter();
+  if (!FLEET) return 'local';
+  return newSessionMachine || defaultMachineFor(currentProjectKey) || currentMachine || '';
+}
+function qwenButton(machineGetter) {
+  const b = document.createElement('button');
+  b.className = 'codexnew qwennew';
+  b.textContent = '🏠 qwen';
+  b._sync = () => {
+    const q = (accountsInfoFor(qwenTargetMachine(machineGetter)) || {}).qwen;
+    b.hidden = !q;
+    if (q) b.title = 'private session on the local model (' + (q.model || 'qwen')
+      + (q.ctx ? ', ' + Math.round(q.ctx / 1000) + 'k context' : '')
+      + ') — read-only, slow, nothing leaves this machine';
+  };
+  b._sync();
+  b.onclick = () => newSession(machineGetter ? machineGetter() : null, 'qwen');
+  return b;
+}
+function syncQwenButtons() {
+  document.querySelectorAll('.qwennew').forEach(b => b._sync && b._sync());
+}
 
 function closeSession(cid, ev) {
   if (ev) ev.stopPropagation();
@@ -7726,13 +7759,13 @@ function renderSessions() {
       const starLabel = () =>
         defaultMachineFor(currentProjectKey) === newSessionMachine ? '★ default' : '☆ set default';
       // update the ★ in place — a full repaint here would drop focus mid-interaction
-      sel.onchange = () => { newSessionMachine = sel.value; star.textContent = starLabel(); };
+      sel.onchange = () => { newSessionMachine = sel.value; star.textContent = starLabel(); syncQwenButtons(); };
       const star = document.createElement('button');
       star.className = 'setdefault';
       star.textContent = starLabel();
       star.title = 'make this the default machine for new sessions in this project';
       star.onclick = () => { setDefaultMachine(currentProjectKey, newSessionMachine); star.textContent = starLabel(); };
-      mrow.append(add, sel, star, codexButton(() => sel.value));
+      mrow.append(add, sel, star, codexButton(() => sel.value), qwenButton(() => sel.value));
       mrow.addEventListener('focusout', e => {
         if (e.relatedTarget && mrow.contains(e.relatedTarget)) return; // select → ★ stays in-row
         if (!sessionsRepaintDeferred) return;
@@ -7745,7 +7778,7 @@ function renderSessions() {
       const add = document.createElement('button');
       add.id = 'newSession'; add.textContent = '＋  new session';
       add.onclick = () => newSession();
-      row.append(add, codexButton());
+      row.append(add, codexButton(), qwenButton());
       head.appendChild(row);
     }
     // some of this project's sessions are parked on the 📌 board — say so, quietly

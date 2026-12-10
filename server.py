@@ -3440,6 +3440,8 @@ class Engine:
     routes_accounts = True      # participates in the subscription router
     scrub_extra = ()            # env names to strip beyond SCRUB_ENV
     forks = False               # ⑂ can resume a transcript under a NEW id
+    private = False             # True = no session text may leave this machine
+    def not_ready(self):        return ""     # why a spawn won't work, or ""
 
     def argv(self, s):          raise NotImplementedError
     def env(self, s, env):      pass          # mutated in place
@@ -3697,8 +3699,141 @@ class CodexEngine(Engine):
     def slim_event(self, s, line, track=False):
         return s._slim_event_codex(line, track)
 
+    def not_ready(self):
+        return "" if _codex_signed_in() else (
+            "codex is not signed in on this machine — run `codex login` in a "
+            "terminal once, then start a new session")
 
-ENGINES = {"claude": ClaudeEngine(), "codex": CodexEngine()}
+
+# 🏠 Third engine: a LOCAL model (Austin, 12-10: "a private conversation just
+# with my local machine about one of these folders"). It is the claude CLI
+# pointed at a llama-server on this box — llama-server speaks the Anthropic
+# /v1/messages API, so the TUI, hooks and transcript are claude's own and the
+# harness needs no new parser. Tried 12-10 on head (Qwen4 35B, 131k context):
+# read a file and answered in 67 s. The button shows only on a box where
+# QWEN_URL answers (qwen_meta), so today that is head alone.
+QWEN_URL   = os.environ.get("QWEN_URL", "http://127.0.0.1:8089").rstrip("/")
+QWEN_MODEL = os.environ.get("QWEN_MODEL", "qwen4")
+# Its own config dir: no subscription login in it, and its transcripts stay
+# apart from every account's.
+QWEN_STORE = os.path.abspath(os.path.expanduser(
+    os.environ.get("QWEN_STORE", "~/.clawd-qwen")))
+# Read-only by default. A small model with Bash/Edit in a real repo is a risk
+# nobody asked for, and fewer tool definitions is a shorter prompt for a model
+# that reads ~27k tokens before the first word.
+QWEN_TOOLS = os.environ.get("QWEN_TOOLS", "Read,Glob,Grep")
+QWEN_PROBE_TTL = 20.0
+_qwen = {"at": 0.0, "busy": False, "data": None}
+
+
+def _qwen_probe():
+    """Ask the local server what it is (blocking, ≤2 s; call in a thread)."""
+    data = None
+    try:
+        with urllib.request.urlopen(QWEN_URL + "/props", timeout=2) as r:
+            d = json.loads(r.read() or b"{}")
+        ctx = int((d.get("default_generation_settings") or {}).get("n_ctx") or 0)
+        data = {"engine": "qwen", "model": QWEN_MODEL, "ctx": ctx}
+    except Exception:
+        data = None
+    _qwen.update(at=time.time(), busy=False, data=data)
+    return data
+
+
+def qwen_meta(wait=False):
+    """The local model on this box, or None when nothing answers at QWEN_URL
+    (the page then shows no button). Cached; a stale reading is refreshed in
+    the background so the accounts frame never waits on a socket."""
+    if wait:
+        return _qwen_probe()
+    if time.time() - _qwen["at"] > QWEN_PROBE_TTL and not _qwen["busy"]:
+        _qwen["busy"] = True
+        threading.Thread(target=_qwen_probe, daemon=True).start()
+    return _qwen["data"]
+
+
+def _seed_qwen_store(workdir):
+    """A config dir with no login opens on the onboarding screens. Nothing
+    signs in here, so write the two answers ourselves: onboarding done, and
+    this folder trusted (the human picked it in the projects layer)."""
+    try:
+        os.makedirs(QWEN_STORE, exist_ok=True)
+        cfg = Path(QWEN_STORE) / ".claude.json"
+        try:
+            data = json.loads(cfg.read_text()) if cfg.exists() else {}
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if not data.get("hasCompletedOnboarding"):
+            data["hasCompletedOnboarding"] = True
+            tmp = cfg.with_name(cfg.name + ".seed.tmp")
+            tmp.write_text(json.dumps(data, indent=2))
+            os.replace(tmp, cfg)
+        _ensure_trusted(QWEN_STORE, workdir)
+    except OSError as e:
+        print(f"[qwen] could not seed {QWEN_STORE}: {e}", flush=True)
+
+
+class QwenEngine(ClaudeEngine):
+    name, routes_accounts = "qwen", False
+    forks = False
+    private = True
+
+    def argv(self, s):
+        if not s.session_id:
+            # the non-router spawn path leaves the id empty (codex names its
+            # own); claude's CLI wants one handed to it
+            s.session_id = str(uuid.uuid4())
+        return [self.bin,
+                ("--resume" if s.resuming else "--session-id"), s.session_id,
+                "--settings", s.settings_path,
+                "--model", QWEN_MODEL,
+                "--tools", QWEN_TOOLS,
+                # default mode: the read-only tools never ask, and if
+                # QWEN_TOOLS is widened the model has to ask before it writes
+                "--permission-mode", "default",
+                # no MCP servers: each one is more prompt, and a project
+                # .mcp.json would open on an approval screen
+                "--strict-mcp-config"]
+
+    def env(self, s, env):
+        env["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] = "1"
+        # Nothing Anthropic-shaped may ride along: no subscription token, no
+        # API tee, no operator gateway. Then point the CLI at this box.
+        for k in [k for k in env if k.startswith("ANTHROPIC_")
+                  or k == "CLAUDE_CODE_OAUTH_TOKEN"]:
+            env.pop(k, None)
+        env["CLAUDE_CONFIG_DIR"] = QWEN_STORE
+        env["ANTHROPIC_BASE_URL"] = QWEN_URL
+        env["ANTHROPIC_AUTH_TOKEN"] = "local"
+        for k in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+                  "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                  "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"):
+            env[k] = QWEN_MODEL
+        # telemetry, update checks, error reports: all off
+        env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+        ctx = ((_qwen["data"] or {}).get("ctx")) or 0
+        if ctx:
+            # The CLI does not know this model and assumes a far larger
+            # window; tell it the real one so it compacts before the server
+            # refuses the request.
+            env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(ctx)
+        if RESUME_MODAL_SUPPRESS:
+            env.setdefault("CLAUDE_CODE_RESUME_THRESHOLD_MINUTES",
+                           RESUME_MODAL_FLOOR_MIN)
+        _seed_qwen_store(s.workdir())
+
+    def transcript_globs(self, s):
+        return [f"{QWEN_STORE}/projects/*/{s.session_id}.jsonl"]
+
+    def not_ready(self):
+        return "" if qwen_meta(wait=True) else (
+            f"no local model is answering at {QWEN_URL} — start llama-server, "
+            "then start a new session")
+
+
+ENGINES = {"claude": ClaudeEngine(), "codex": CodexEngine(), "qwen": QwenEngine()}
 
 
 _codex_help_cache = {}
@@ -5046,6 +5181,14 @@ class ClaudeSession:
         # covering many topics got named after the one topic its last message
         # was about). The outline of the user's own asks carries the umbrella;
         # the tail carries the latest wording, and lets a real pivot show.
+        if self.eng.private:
+            # 🏠 naming is a cloud call; a private session is titled by its
+            # own first prompt instead and nothing is sent anywhere.
+            if not self.title and self.first_prompt:
+                self.title = " ".join(self.first_prompt.split())[:60]
+                self.manager.save_registry()
+                self.manager.broadcast_sessions()
+            return
         text = seed_text or self._name_input()
         if not text:
             return
@@ -5063,7 +5206,7 @@ class ClaudeSession:
         prompt asked for (raw prompts carry HTML, pastes, logs). Generated once
         and persisted; the first prompt never changes. No-op when naming is off
         (the page shows the tag-stripped prompt instead)."""
-        if self.origin or not self.first_prompt:
+        if self.origin or not self.first_prompt or self.eng.private:
             return
         origin = generate_origin(self.first_prompt)
         if not origin:
@@ -5078,7 +5221,7 @@ class ClaudeSession:
         at milestones) since that's when the turn's outcome is freshest. Held in
         memory only — derived/ephemeral state, regenerated next turn (no registry).
         See docs/CONTROLLER.md."""
-        if not (BANKR_API_KEY and BANKR_BASE_URL):
+        if not (BANKR_API_KEY and BANKR_BASE_URL) or self.eng.private:
             return                                   # naming off: don't read the transcript for nothing
         text = self._transcript_text_for_naming()
         if not text:
@@ -5098,7 +5241,7 @@ class ClaudeSession:
         stays pinned (prompting a parked session from the board can change what
         needs testing). Persisted, so the board survives a restart with its
         instructions intact. Silent no-op when naming is unconfigured."""
-        if not self.pinned:                          # unpinned mid-flight — drop it
+        if not self.pinned or self.eng.private:      # unpinned mid-flight — drop it
             return
         text = self._transcript_text_for_naming()
         if not text:
@@ -5440,7 +5583,7 @@ class ClaudeSession:
         like anything a human sends."""
         pre_hooks = self.hook_count
         t0 = time.time()
-        if not judge_auto_tldr(reply):
+        if self.eng.private or not judge_auto_tldr(reply):
             print(f"[session {self.cid[:8]}] auto-tldr: judge says the reply "
                   "is already tight — skipped", flush=True)
             return
@@ -6438,6 +6581,8 @@ class ClaudeSession:
 
     def _tldr_kick(self):
         """Feed the loop the whole reply so far (starting it on first use)."""
+        if self.eng.private:
+            return                               # 🏠 the summarizer is a cloud model
         with self._tldr_lock:
             unread = self.tldr_turn_text[self.tldr_read_at:]
             if len(unread) < TLDR_MIN:
@@ -7334,6 +7479,9 @@ class SessionManager:
                     # read-out, never an input to routing. None when codex
                     # isn't signed in — the UI then shows no codex card.
                     "codex": codex_usage_meta(),
+                    # 🏠 the local model, when one answers on this box; None
+                    # hides the page's qwen button.
+                    "qwen": qwen_meta(),
                     # Watched tokens (CLAUDE_WATCH_<NAME>): plans shown here
                     # and never routed to. [] when the box watches none.
                     "watch": watch_usage_meta()}
@@ -9589,10 +9737,9 @@ class SessionManager:
                               fork=bool(fork and resuming),
                               head_at_spawn=_git_head(proj.path), check_of=check_of,
                               check_file=check_file, check_pending=bool(check_of))
-            if not _codex_signed_in():
-                s.desc = ("codex is not signed in on this machine — run "
-                          "`codex login` in a terminal once, then start a "
-                          "new session")
+            why = ENGINES[engine].not_ready()
+            if why:
+                s.desc = why
             with self.lock:
                 self.sessions[cid] = s
             s.start()
@@ -9762,8 +9909,8 @@ class SessionManager:
         sessions never engage: they sit on broken accounts on purpose and an
         LLM 'keep going' into a login screen helps nobody."""
         s = self.get(cid)
-        if not s or (on and s.ceremony):
-            return
+        if not s or (on and (s.ceremony or s.eng.private)):
+            return                               # 🏠 the supervisor is a cloud model
         if on and not s.autopilot:
             s.autopilot = time.time()
             s.pilot_rounds = 0
@@ -9847,6 +9994,8 @@ class SessionManager:
             return "a sign-in session can't be double-checked"
         if not s._has_conversation():
             return "nothing to check yet — send a message first"
+        if ENGINES.get(s.engine, ENGINES["claude"]).private:
+            return "a private local session can't be double-checked — the reviewer is a cloud model"
         reviewer = "codex" if s.engine == "claude" else "claude"
         if reviewer == "codex" and not _codex_signed_in():
             return "codex is not signed in on this machine — run `codex login` once"

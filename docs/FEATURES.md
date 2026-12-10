@@ -118,3 +118,16 @@ Read the section for the feature you're touching. Not loaded every session.
   counts sit on each tab (`.tk`, "3·1") and session card; the panel starts
   open on desktop (`cc_tasks_open` remembers a close), closed on touch. The
   PM reads it as `left` on its session rows (`controller/verbs.tasks_tag`). `test_tasks.py`, `tools/taskprobe.mjs`.
+
+## 🏠 qwen: a private session on the local model
+
+- A third engine (`QwenEngine` in `server.py`). It is the `claude` CLI pointed at
+  a llama-server on the same box (`QWEN_URL`, default `127.0.0.1:8089`).
+- The **🏠 qwen** button next to `codex` shows only for a machine whose server
+  answers. Today that is head.
+- Read-only tools (`QWEN_TOOLS`, default `Read,Glob,Grep`). Its own config dir
+  (`~/.clawd-qwen`), no subscription login.
+- Private: no namer, TLDR, 🔍 or autopilot for these sessions (`Engine.private`).
+  The tab is titled by its first prompt.
+- Slow (about 35 s for a read-and-answer on head) and one request at a time.
+- Test: `test_qwen_engine.py`.
