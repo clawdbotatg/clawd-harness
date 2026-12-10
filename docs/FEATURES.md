@@ -133,6 +133,7 @@ Read the section for the feature you're touching. Not loaded every session.
   The tab is titled by its first prompt.
 - Slow (about 35 s for a read-and-answer in read mode on head) and one request at a time.
 - The CLI's own header says "Claude Code … API Usage Billing" and can't be changed,
-  so the harness prints a "LOCAL QWEN · no billing" banner with the mode above it
-  (`QwenEngine.banner`, written to the PTY before the CLI starts).
+  so the page says it instead: a "LOCAL QWEN · no billing · READ/WRITE" chip at the
+  front of the 📍 strip over the terminal (`syncOrigin`). Not printed into the PTY:
+  a width change drops the ring and would take the line with it.
 - Test: `test_qwen_engine.py`.

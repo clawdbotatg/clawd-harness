@@ -3442,7 +3442,6 @@ class Engine:
     forks = False               # ⑂ can resume a transcript under a NEW id
     private = False             # True = no session text may leave this machine
     def not_ready(self):        return ""     # why a spawn won't work, or ""
-    def banner(self, s):        return b""    # bytes painted before the CLI starts
 
     def argv(self, s):          raise NotImplementedError
     def env(self, s, env):      pass          # mutated in place
@@ -3790,26 +3789,6 @@ class QwenEngine(ClaudeEngine):
     forks = False
     private = True
     tools, permission = QWEN_TOOLS, "default"   # read-only tools never ask
-    mode_line = "READ mode \u00b7 reads and searches files only"
-    mode_sgr = "38;2;180;142;240"                # the qwen violet
-
-    def banner(self, s):
-        # The CLI paints its own header ("Claude Code … API Usage Billing")
-        # and offers no way to change it; Austin, 12-10: "why does it say
-        # billing … it's talking to my local machine, right?". So the harness
-        # says what this session really is, above it. Written to the PTY
-        # before the CLI starts — we add our own lines, we never rewrite its.
-        v, d, r = "\x1b[1;38;2;180;142;240m", "\x1b[2m", "\x1b[0m"
-        ctx = ((_qwen["data"] or {}).get("ctx")) or 0
-        lines = [
-            f"{v} \u25e2\u25e3  LOCAL QWEN{r}  {QWEN_MODEL}"
-            + (f" \u00b7 {round(ctx / 1000)}k context" if ctx else ""),
-            f"{v} \u25e5\u25e4{r}  this machine only \u00b7 no billing",
-            f"     \x1b[{self.mode_sgr}m{self.mode_line}{r}",
-            f"     {d}Claude Code below is only the app. Ignore \"API Usage Billing\".{r}",
-            "",
-        ]
-        return ("\r\n".join(lines) + "\r\n").encode()
 
     def argv(self, s):
         if not s.session_id:
@@ -3866,8 +3845,6 @@ class QwenWriteEngine(QwenEngine):
     """🏠 the emergency mode: the local model with every tool and no prompts."""
     name = "qwen-write"
     tools, permission = "default", "bypassPermissions"
-    mode_line = "\u26a0 WRITE mode \u00b7 edits files, runs commands, no prompts"
-    mode_sgr = "1;38;2;224;108;108"              # red
 
 
 ENGINES = {"claude": ClaudeEngine(), "codex": CodexEngine(),
@@ -4980,12 +4957,6 @@ class ClaudeSession:
             os.setsid()
             fcntl.ioctl(slave, termios.TIOCSCTTY, 0)  # slave becomes controlling tty
 
-        try:
-            ban = self.eng.banner(self)
-            if ban:
-                os.write(slave, ban)             # lands in the terminal ahead of the CLI's first paint
-        except OSError:
-            pass
         try:
             self.proc = subprocess.Popen(
                 cmd, cwd=self.workdir(), env=env,

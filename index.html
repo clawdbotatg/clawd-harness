@@ -347,6 +347,13 @@
             font-size:13px; color:var(--dim); cursor:pointer; min-width:0; user-select:none; }
   #origin[hidden] { display:none; }
   #origin::before { content:'📍'; margin-right:6px; flex:0 0 auto; }
+  /* 🏠 a local-model session says so here: the CLI's own header reads "Claude Code
+     … API Usage Billing" and can't be changed (Austin, 12-10) */
+  #originEng { flex:0 0 auto; margin-right:8px; padding:1px 7px; border-radius:3px; white-space:nowrap;
+               font-family:var(--mono); font-size:12px; font-weight:600;
+               color:#b48ef0; border:1px solid #b48ef0; }
+  #originEng[hidden] { display:none; }
+  #originEng.write { color:#fff; background:#a33; border-color:#a33; }
   #originText { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
   #origin.open #originText { color:var(--ink); }
   #originFull { position:absolute; top:38px; left:0; right:0; z-index:16; max-height:55%;
@@ -1688,7 +1695,7 @@
     </section>
     <section class="col" id="left">
       <!-- 📍 how this session started: its first prompt, pinned over the terminal (#origin CSS) -->
-      <div id="origin" hidden title="The prompt this session started with — tap to read it all"><span id="originText"></span></div>
+      <div id="origin" hidden title="The prompt this session started with — tap to read it all"><span id="originEng" hidden></span><span id="originText"></span></div>
       <div id="originFull" hidden></div>
       <div id="term"></div>
       <!-- 📋 long-press the terminal on touch: its text, selectable (#ttytext CSS) -->
@@ -4968,6 +4975,14 @@ function syncOrigin(inSession, live) {
   el.hidden = !inSession;
   if (!inSession) { full.hidden = true; el.classList.remove('open'); return; }
   if (originCid !== currentCid) { originCid = currentCid; full.hidden = true; el.classList.remove('open'); }
+  const eng = (live && live.engine) || '', engEl = document.getElementById('originEng');
+  const local = eng === 'qwen' || eng === 'qwen-write';
+  const engTxt = !local ? '' : 'LOCAL QWEN · no billing · ' + (eng === 'qwen-write' ? '⚠ WRITE' : 'READ');
+  if (engEl.hidden !== !local) engEl.hidden = !local;
+  if (engEl.textContent !== engTxt) engEl.textContent = engTxt;
+  engEl.classList.toggle('write', eng === 'qwen-write');
+  engEl.title = !local ? '' : 'This session runs on the local model on this machine. Nothing is billed. '
+    + 'The "Claude Code · API Usage Billing" header in the terminal is only the app\'s own label.';
   const fp = ((live && live.firstPrompt) || '').trim();
   // the AI one-liner (server: origin) once it lands; until then the prompt
   // with HTML tags stripped (Austin, 10-10: raw tags were unreadable)
