@@ -61,7 +61,9 @@ notes (TLDR/voice, dictation, fork, 🔍 check, iron to-dos, skills):
   standing rule). Secrets load from gitignored `.clawd-harness.env`.
 - **Channels:** WRITE = keystrokes → PTY; READ = raw PTY bytes → xterm.js, and
   transcript JSONL → slim events. We never parse terminal text — except the
-  three sanctioned PTY tripwires (limit banner, resume gate, onboarding).
+  three sanctioned PTY tripwires (limit banner, resume gate, onboarding) and
+  the one sanctioned rewrite (a 🏠 qwen session's start header,
+  `_qwen_rewrites`).
 - **Accounts/routing:** N subscription logins (`~/.clawd-accounts/<name>`),
   usage-polled; sessions spawn on the coolest pool and get rescued/handed off
   when a plan walls. The contract is **`EXPECTATIONS.md`** — read it first on

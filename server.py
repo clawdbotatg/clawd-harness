@@ -3442,6 +3442,7 @@ class Engine:
     forks = False               # ⑂ can resume a transcript under a NEW id
     private = False             # True = no session text may leave this machine
     def not_ready(self):        return ""     # why a spawn won't work, or ""
+    rewrites = ()               # (old bytes, new bytes) swapped in the PTY stream
 
     def argv(self, s):          raise NotImplementedError
     def env(self, s, env):      pass          # mutated in place
@@ -3784,11 +3785,62 @@ def _seed_qwen_store(workdir):
         print(f"[qwen] could not seed {QWEN_STORE}: {e}", flush=True)
 
 
+_ORANGE = b"\x1b[38;2;215;119;87m"       # the CLI's logo colour
+_VIOLET = b"\x1b[38;2;180;142;240m"
+_DIM    = b"\x1b[38;2;153;153;153m"
+
+
+def _qwen_rewrites(mode):
+    """The CLI's start header reads "Claude Code vX · API Usage Billing" under
+    its own logo, and has no setting for any of it. For a local session that
+    is wrong twice (Austin, 12-10: "why does it say billing", then "instead of
+    making it look like it is Claude"), so these exact byte runs are swapped
+    for a violet mark, "Local Qwen" and "no billing · <mode>". Whole runs
+    only, copied from CLI 2.1.345's output: if a release paints the header
+    differently nothing matches and the header shows as the CLI drew it —
+    the 📍 chip in the page is the label that cannot fail."""
+    u = lambda s: s.encode()
+    return (
+        # logo, three rows (each is followed by ESC[12G, so widths are free)
+        (_ORANGE + u(" \u2590") + b"\x1b[48;2;0;0;0m" + u("\u259b\u2588\u2588\u2588\u259b\u2588"),
+         _VIOLET + u("  \u2584\u2588\u2588\u2588\u2584")),
+        (_ORANGE + u("\u259d\u259c") + b"\x1b[48;2;0;0;0m" + u("\u2588" * 5) + b"\x1b[49m" + u("\u2588\u2580"),
+         _VIOLET + u(" \u2588\u2588   \u2588\u2588")),
+        (_ORANGE + u(" \u259d\u259d") + b"\x1b[7G" + u("\u259d\u259d"),
+         _VIOLET + u("  \u2580\u2588\u2588\u2588\u2580\u2584")),
+        # "Claude Code v…" → "Local Qwen · cli v…"
+        (b"\x1b[1mClaude\x1b[19GCode\x1b[24G\x1b[22m" + _DIM + b"v",
+         b"\x1b[1m" + _VIOLET + b"Local Qwen\x1b[39m\x1b[22m" + _DIM + u(" \u00b7 cli v")),
+        # "· API Usage Billing" → "· no billing · READ"
+        (b"\x1b[20GAPI\x1b[24GUsage\x1b[30GBilling",
+         b"\x1b[20G" + u("no billing \u00b7 ") + mode),
+    )
+
+
+def _rewrite_stream(pairs, held, chunk):
+    """Swap whole byte runs in a PTY stream that arrives in arbitrary chunks.
+    Returns (bytes to pass on, bytes to hold). Held bytes are only ever the
+    start of one of the runs cut off by the chunk's end; the caller flushes
+    them if no more output follows."""
+    data = held + chunk
+    for old, new in pairs:
+        if old in data:
+            data = data.replace(old, new)
+    keep = 0
+    for old, _ in pairs:
+        for n in range(min(len(old) - 1, len(data)), keep, -1):
+            if data.endswith(old[:n]):
+                keep = n
+                break
+    return (data[:-keep], data[-keep:]) if keep else (data, b"")
+
+
 class QwenEngine(ClaudeEngine):
     name, routes_accounts = "qwen", False
     forks = False
     private = True
     tools, permission = QWEN_TOOLS, "default"   # read-only tools never ask
+    rewrites = _qwen_rewrites(b"READ")
 
     def argv(self, s):
         if not s.session_id:
@@ -3845,6 +3897,7 @@ class QwenWriteEngine(QwenEngine):
     """🏠 the emergency mode: the local model with every tool and no prompts."""
     name = "qwen-write"
     tools, permission = "default", "bypassPermissions"
+    rewrites = _qwen_rewrites(b"\x1b[1;38;2;224;108;108mWRITE\x1b[22m" + _DIM)
 
 
 ENGINES = {"claude": ClaudeEngine(), "codex": CodexEngine(),
@@ -5718,19 +5771,27 @@ class ClaudeSession:
     # -- read channel: raw PTY bytes -> subscribed clients ---------------------
     def _pump_pty(self):
         fd = self.master_fd                      # THIS spawn's master — ours to close
+        pairs, held = self.eng.rewrites, b""     # 🏠 header swap (see _qwen_rewrites)
         while True:
             try:
                 r, _, _ = select.select([fd], [], [], 0.5)
             except (OSError, ValueError, TypeError):
                 break
             if not r:
-                continue
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                break
+                if not held:
+                    continue
+                chunk, held = held, b""          # nothing followed: it was not a header
+            else:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    break
+                if pairs:
+                    chunk, held = _rewrite_stream(pairs, held, chunk)
+                    if not chunk:
+                        continue
             with self.ring_lock:
                 self.ring.extend(chunk)
                 if len(self.ring) > RING_MAX:

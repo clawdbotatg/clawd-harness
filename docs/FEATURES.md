@@ -136,4 +136,8 @@ Read the section for the feature you're touching. Not loaded every session.
   so the page says it instead: a "LOCAL QWEN · no billing · READ/WRITE" chip at the
   front of the 📍 strip over the terminal (`syncOrigin`). Not printed into the PTY:
   a width change drops the ring and would take the line with it.
+- The header in the terminal is swapped too (`_qwen_rewrites`, applied in
+  `_pump_pty`): the CLI's logo, "Claude Code" and "API Usage Billing" become a
+  violet mark, "Local Qwen" and "no billing · READ/WRITE". Exact byte runs from
+  CLI 2.1.345; a release that paints it differently shows its own header again.
 - Test: `test_qwen_engine.py`.

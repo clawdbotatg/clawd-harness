@@ -84,6 +84,42 @@ def main():
     finally:
         server.generate_name = old
 
+    # The CLI's header, as 2.1.345 paints it, through the REAL pump in 5-byte
+    # reads: the session's ring must hold "Local Qwen … no billing", not the
+    # CLI's own words.
+    import threading
+    O, D = b"\x1b[38;2;215;119;87m", b"\x1b[38;2;153;153;153m"
+    hdr = (O + " \u2590".encode() + b"\x1b[48;2;0;0;0m" + "\u259b\u2588\u2588\u2588\u259b\u2588".encode()
+           + b"\x1b[12G\x1b[39m\x1b[49m\x1b[1mClaude\x1b[19GCode\x1b[24G\x1b[22m" + D + b"v2.1.345\x1b[39m\r\r\n"
+           + O + "\u259d\u259c".encode() + b"\x1b[48;2;0;0;0m" + ("\u2588" * 5).encode() + b"\x1b[49m"
+           + "\u2588\u2580".encode() + b"\x1b[12G" + D + b"qwen4\x1b[18G\xc2\xb7\x1b[20GAPI\x1b[24GUsage\x1b[30GBilling\x1b[39m\r\r\n"
+           + O + " \u259d\u259d".encode() + b"\x1b[7G" + "\u259d\u259d".encode() + b"\x1b[12G" + D + b"~/proj\x1b[39m\r\r\n"
+           + O + b"spinner in the same orange, untouched\r\n")
+    for name, word in (("qwen", b"READ"), ("qwen-write", b"WRITE")):
+        r, wfd = os.pipe()
+        sent = []
+        fs = types.SimpleNamespace(
+            master_fd=r, eng=server.ENGINES[name], engine=name, cid="pumpcid0", account="",
+            ring_lock=threading.Lock(), ring=bytearray(), _fd_lock=threading.Lock(),
+            _to_subscribers_bytes=sent.append, _gate_deadline=0, _onboard_deadline=0,
+            _started_evt=threading.Event(), alive=True,
+            manager=types.SimpleNamespace(acct_last_exit={}, sessions={}, broadcast_all=lambda m: None,
+                                          broadcast_sessions=lambda: None))
+        th = threading.Thread(target=server.ClaudeSession._pump_pty, args=(fs,)); th.start()
+        for i in range(0, len(hdr), 5):
+            os.write(wfd, hdr[i:i + 5])
+        os.close(wfd); th.join(10)
+        out = bytes(fs.ring)
+        check(f"{name}: pump swaps the header", b"Local Qwen" in out and b"no billing" in out and word in out, out[:200])
+        check(f"{name}: none of the CLI's header words left",
+              b"Claude" not in out and b"Billing" not in out and b"Usage" not in out, out)
+        check(f"{name}: viewers get the same bytes as the ring", b"".join(sent) == out)
+        check(f"{name}: other output passes through", out.endswith(O + b"spinner in the same orange, untouched\r\n"))
+    check("claude and codex are never rewritten",
+          server.ENGINES["claude"].rewrites == () and server.ENGINES["codex"].rewrites == ())
+    a, h = server._rewrite_stream(server.ENGINES["qwen"].rewrites, b"", b"hello " + O)
+    check("a cut-off run is held, the rest passes", a == b"hello " and h == O, (a, h))
+
     server._qwen.update(data=None)
     check("no server → no button", server.qwen_meta() is None)
 
