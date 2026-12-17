@@ -184,6 +184,13 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
                 with chat_lock:
                     out = router.chat(msg)
                 return self._send(200, out)
+            if path == "/api/decision":
+                # The operator pressed a button on a needs-you card: answer /
+                # close / leave / undo. Acts straight through the controller —
+                # no PM turn, so no chat_lock (a card must work mid-turn).
+                return self._send(200, verbs.decide(
+                    data.get("id"), (data.get("action") or "").lower(),
+                    data.get("text") or ""))
             if path == "/api/model":         # pick the PM's claude --model (debug page)
                 if not prompt_brain or not hasattr(prompt_brain, "set_model"):
                     return self._send(400, {"error": "active backend has no model knob"})

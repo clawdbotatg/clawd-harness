@@ -140,6 +140,10 @@ FALLBACK_PATH = cfg("CONTROLLER_FALLBACK_PATH",
 # so they survive a daemon restart. Mirrors .clawd-harness.sessions.json.
 THREADS_PATH = cfg("CONTROLLER_THREADS", os.path.join(ROOT, ".clawd-controller.threads.json"))
 
+# Needs-you cards the PM presented + what the operator chose (decisions.py).
+DECISIONS_PATH = cfg("CONTROLLER_DECISIONS",
+                     os.path.join(ROOT, ".clawd-controller.decisions.json"))
+
 # Telegram front-end (optional). Set CONTROLLER_TELEGRAM_TOKEN to a bot token that
 # is NOT already being polled elsewhere (Telegram allows one getUpdates consumer
 # per token — pointing it at a live bot would 409 and disrupt that bot). Allowlist

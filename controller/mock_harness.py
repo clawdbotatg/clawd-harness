@@ -423,8 +423,18 @@ def _make_handler(state):
             elif t == "close":
                 cid = f.get("cid")
                 with state.lock:
-                    state.sessions.pop(cid, None)
+                    gone = state.sessions.pop(cid, None)
+                    if gone:      # the real harness files a 🗃️ closed row, same cid
+                        state.closed.insert(0, {
+                            "cid": cid, "engine": gone["engine"], "pid": gone["pid"],
+                            "project": (state.projects.get(gone["pid"]) or {}).get("name", ""),
+                            "session_id": gone["sessionId"], "title": gone["title"],
+                            "desc": "", "account": "", "prompt_count": gone["promptCount"],
+                            "first_prompt": "", "created": 0, "last_active": 0,
+                            "closed_at": 0, "reason": "closed", "last_answer": "",
+                            "resumable": True})
                 state.broadcast(state.sessions_frame())
+                state.broadcast(state.closed_frame())
                 j({"type": "exit", "cid": cid})
 
     return Handler

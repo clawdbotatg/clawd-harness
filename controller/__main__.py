@@ -59,9 +59,11 @@ def build(connect_wait=4.0):
                 time.sleep(0.05)
     guard = Guard(autonomy=config.AUTONOMY, rate_per_min=config.RATE_PER_MIN)
     world = World(clients, ledger)
+    from .decisions import DecisionStore
     from .notes import NotesStore
     verbs = Verbs(world, ledger, clients, guard, notes=NotesStore(config.NOTES_PATH),
-                  irons_source=irons_source)
+                  irons_source=irons_source,
+                  decisions=DecisionStore(config.DECISIONS_PATH))
     return verbs, clients, guard, ledger, reactor
 
 
@@ -160,6 +162,16 @@ def main(argv):
             threading.Thread(target=_run, daemon=True,
                              name="pm-thread-naming").start()
 
+        # Needs-you cards (controller/decisions.py). One operator turn:
+        # the choices he made on earlier cards go in FRONT of his message (the
+        # brain sees them, the recorded transcript doesn't), and any cards the
+        # PM presents during the turn are attached to its reply by id.
+        decisions = verbs.decisions
+        from .decisions import turn_with_cards
+
+        def run_turn(tid, text, run):
+            return turn_with_cards(threads, decisions, tid, text, run)
+
         class Router:
             label = "router"
 
@@ -171,15 +183,11 @@ def main(argv):
             def chat(self, text):
                 tid = threads.current
                 brain.conversation_key = _key(tid)
-                # Record the user turn BEFORE the brain runs: a turn can take minutes,
-                # and any transcript fetch in that window (view re-entry, reload,
-                # another device) must already show the prompt — not lose it until
-                # the reply lands.
-                threads.record("me", text, tid=tid)
-                threads.persist()
-                out = brain.chat(text)
-                threads.record("bot", out.get("reply", ""), out.get("trace"), tid=tid)
-                threads.persist()
+                # run_turn records the user turn BEFORE the brain runs: a turn can
+                # take minutes, and any transcript fetch in that window (view
+                # re-entry, reload, another device) must already show the prompt —
+                # not lose it until the reply lands.
+                out = run_turn(tid, text, brain.chat)
                 maybe_name_thread(tid)
                 return out
 
@@ -188,11 +196,9 @@ def main(argv):
                 emit(kind, text) per event so a front-end (Telegram) shows live progress."""
                 tid = threads.current
                 brain.conversation_key = _key(tid)
-                threads.record("me", text, tid=tid)
-                threads.persist()
-                out = brain.chat_stream(text, emit)
-                threads.record("bot", out.get("reply", ""), out.get("trace"), tid=tid)
-                threads.persist()
+                out = run_turn(tid, text, lambda t: brain.chat_stream(t, emit))
+                if out.get("cards"):     # no cards in Telegram: send them as a list
+                    emit("text", decisions.as_text(out["cards"]))
                 maybe_name_thread(tid)
                 return out
 
@@ -201,7 +207,7 @@ def main(argv):
                 return threads.summary()
 
             def thread_messages(self, tid=None):
-                return {"messages": threads.messages(tid)}
+                return {"messages": decisions.hydrate(threads.messages(tid))}
 
             def new_thread(self, title=None):
                 threads.new(title=title)
@@ -250,8 +256,10 @@ def main(argv):
                 brain.conversation_key = f"pm-auto-{time.strftime('%Y%m%d')}"
                 threads.record("me", prompt, tid=tid)
                 threads.persist()
+                mark = decisions.mark()
                 out = brain.chat(prompt)
-                threads.record("bot", out.get("reply", ""), out.get("trace"), tid=tid)
+                threads.record("bot", out.get("reply", ""), out.get("trace"), tid=tid,
+                               cards=decisions.since(mark))
                 threads.persist()
                 return out.get("reply", "")
 

@@ -55,6 +55,7 @@ controller/.mcp-config.json
 .clawd-controller.fallback.json
 .clawd-controller.autopilot.txt
 .clawd-controller.notes.json
+.clawd-controller.decisions.json
 
 # probe screenshots — regenerated on every run, pure churn in diffs
 tools/*.png

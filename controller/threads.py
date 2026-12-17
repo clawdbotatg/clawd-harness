@@ -84,13 +84,18 @@ class Threads:
             t = self.threads.get(tid or self.current)
             return list(t["messages"]) if t else []
 
-    def record(self, who, text, trace=None, tid=None):
-        """Append a display message; lock the title from the first user message."""
+    def record(self, who, text, trace=None, tid=None, cards=None):
+        """Append a display message; lock the title from the first user message.
+        `cards` = ids of the needs-you cards presented in that turn
+        (controller/decisions.py) — the UI draws them under the reply."""
         with self._lock:
             t = self.threads.get(tid or self.current)
             if t is None:
                 return
-            t["messages"].append({"who": who, "text": text, "trace": trace or []})
+            msg = {"who": who, "text": text, "trace": trace or []}
+            if cards:
+                msg["cards"] = list(cards)
+            t["messages"].append(msg)
             if who == "me" and not t["title_locked"]:
                 t["title"] = _derive_title(text)
                 t["title_locked"] = True

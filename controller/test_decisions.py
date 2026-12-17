@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Needs-you cards: present_decisions → cards → the operator's three buttons.
+
+Against the mock harness, end to end on the server side:
+  - present_decisions makes one card per live session, with a deep link, and
+    skips sessions that are gone
+  - answer sends the typed text to that session; close closes it and undo
+    reopens it; leave touches nothing
+  - a left-open session drops out of sweep and can't be presented again,
+    until it changes or the quiet period ends
+  - the PM is told the choices in front of the next turn, once
+  - cards ride the thread message, hydrate with their live state, and survive
+    a restart (store + threads reloaded from disk)
+  - POST /api/decision works while a turn holds the chat lock
+  - MCP tool + persona both carry it (the three-places rule)
+
+Run:  python3 -m controller.test_decisions
+"""
+import json
+import os
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+from . import chat_server
+from .decisions import DecisionStore, turn_with_cards
+from .harness_client import HarnessClient
+from .ledger import TaskLedger
+from .mcp import MCPServer, TOOLS
+from .mock_harness import MockHarness, TOKEN
+from .threads import Threads
+from .verbs import Guard, Verbs
+from .world import World
+
+PORT = 8907          # unused by the other controller tests (they run side by side)
+
+
+def _wait(pred, timeout=6.0, what=""):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.05)
+    raise AssertionError(f"timeout waiting for {what}")
+
+
+def main():
+    failures = []
+    from . import config
+    config.RELAY_URL = ""          # direct mode regardless of local env
+
+    def check(name, fn):
+        try:
+            fn()
+            print(f"  ✓ {name}")
+        except Exception as e:
+            print(f"  ✗ {name}: {type(e).__name__}: {e}")
+            failures.append(name)
+
+    mock = MockHarness(PORT).start()
+    c_ans = mock.state.add_session(title="tax export", status="blocked",
+                                   waiting=True, blocked_on="CSV or PDF?")
+    c_close = mock.state.add_session(title="old spike", blocked_on="keep this?")
+    c_leave = mock.state.add_session(title="slow refactor", blocked_on="merge now?")
+    tmp = tempfile.mkdtemp()
+    dpath, tpath = os.path.join(tmp, "d.json"), os.path.join(tmp, "t.json")
+    ledger = TaskLedger(os.path.join(tmp, "l.jsonl"))
+    client = HarnessClient("self", mock.url, TOKEN).start()
+    clients = {"self": client}
+    # readonly: the operator's own buttons must work even when the PM may not write
+    guard = Guard(autonomy="readonly")
+    store = DecisionStore(dpath)
+    verbs = Verbs(World(clients, ledger), ledger, clients, guard, decisions=store)
+    _wait(lambda: client.connected and len(client.sessions) == 3, what="client state")
+    sess = lambda cid: next((s for s in client.state()["sessions"] if s["cid"] == cid), None)
+    ids = {}
+
+    def t_present():
+        r = verbs.present_decisions([
+            {"machine": "self", "cid": c_ans, "question": "CSV or PDF for the export?"},
+            {"machine": "self", "cid": c_close, "question": "Still need this spike?",
+             "title": "Old spike"},
+            {"machine": "self", "cid": c_leave, "question": "Merge the refactor now?"},
+            {"machine": "self", "cid": "nope", "question": "ghost?"},
+            {"machine": "self", "cid": c_ans}])
+        assert r["ok"] and len(r["presented"]) == 3, r
+        assert [x["why"] for x in r["skipped"]] == [
+            "no such live session (closed?)", "needs machine, cid and question"], r
+        for row in r["presented"]:
+            ids[row["cid"]] = row["id"]
+        card = store.public(store.get(ids[c_close]))
+        assert card["title"] == "Old spike" and card["state"] == "open", card
+        assert card["link"]["url"].endswith(f"/s/{c_close}"), card
+        assert store.public(store.get(ids[c_ans]))["title"] == "tax export"
+    check("present_decisions: one card per live session, bad items skipped", t_present)
+
+    def t_answer():
+        r = verbs.decide(ids[c_ans], "answer", "   ")
+        assert not r["ok"] and r["card"]["state"] == "open", r
+        r = verbs.decide(ids[c_ans], "answer", "PDF please")
+        assert r["ok"] and r["card"]["state"] == "answered", r
+        assert r["card"]["text"] == "PDF please", r
+        _wait(lambda: (sess(c_ans) or {}).get("lastAnswer") == "done: PDF please",
+              what="the session to receive the text")
+        again = verbs.decide(ids[c_ans], "close")
+        assert not again["ok"] and again["card"]["state"] == "answered", again
+        assert sess(c_ans), "a second press must not close an answered session"
+    check("Custom response: the text reaches that session; one press only", t_answer)
+
+    def t_close_undo():
+        r = verbs.decide(ids[c_close], "close")
+        assert r["ok"] and r["card"]["state"] == "closed", r
+        _wait(lambda: sess(c_close) is None, what="session closed")
+        _wait(lambda: any(x["cid"] == c_close for x in client.state()["closed"]),
+              what="closed-history row")
+        r = verbs.decide(ids[c_close], "undo")
+        assert r["ok"] and r["card"]["state"] == "open" and r["card"]["reopened"], r
+        new = r["card"]["cid"]
+        assert new != c_close and r["card"]["link"]["url"].endswith(f"/s/{new}"), r
+        _wait(lambda: sess(new) is not None, what="reopened session")
+        r = verbs.decide(ids[c_close], "close")     # and it can be closed again
+        assert r["ok"] and r["card"]["state"] == "closed", r
+        _wait(lambda: sess(new) is None, what="session closed again")
+    check("Close and ignore: closes the session; undo reopens it", t_close_undo)
+
+    def t_leave():
+        before = dict(sess(c_leave))
+        r = verbs.decide(ids[c_leave], "leave")
+        assert r["ok"] and r["card"]["state"] == "left", r
+        time.sleep(0.3)
+        assert sess(c_leave) == before, "leave open must not touch the session"
+        sw = verbs.sweep()
+        assert c_leave not in [i["cid"] for i in sw["items"]], sw["items"]
+        assert [x["cid"] for x in sw["left_open"]] == [c_leave], sw
+        r = verbs.present_decisions([{"machine": "self", "cid": c_leave,
+                                      "question": "Merge the refactor now?"}])
+        assert r["presented"] == [] and "leave open" in r["skipped"][0]["why"], r
+    check("Leave open: session untouched, out of sweep, can't be re-raised", t_leave)
+
+    def t_leave_ends():
+        mock.state.set_session(c_leave, blocked_on="tests fail on main — fix first?")
+        _wait(lambda: sess(c_leave)["blocked_on"].startswith("tests fail"), what="change")
+        sw = verbs.sweep()
+        assert c_leave in [i["cid"] for i in sw["items"]] and "left_open" not in sw, sw
+        mock.state.set_session(c_leave, blocked_on="merge now?")
+        _wait(lambda: sess(c_leave)["blocked_on"] == "merge now?", what="change back")
+        assert c_leave not in [i["cid"] for i in verbs.sweep()["items"]]
+        store.leave_s = 0                           # the quiet period ran out
+        try:
+            assert c_leave in [i["cid"] for i in verbs.sweep()["items"]]
+        finally:
+            store.leave_s = 3 * 24 * 3600
+        r = verbs.decide(ids[c_leave], "undo")
+        assert r["ok"] and r["card"]["state"] == "open", r
+        assert c_leave in [i["cid"] for i in verbs.sweep()["items"]]
+        verbs.decide(ids[c_leave], "leave")
+    check("Leave open ends when the session changes, the period passes, or undo", t_leave_ends)
+
+    threads = Threads(tpath)
+    seen = []
+
+    def brain(text):
+        seen.append(text)
+        if "check in" in text:
+            verbs.present_decisions([{"machine": "self", "cid": c_ans,
+                                      "question": "Ship the PDF export?"}])
+        return {"reply": "cleared: nothing", "trace": []}
+
+    def t_pm_sees_choices():
+        out = turn_with_cards(threads, store, threads.current, "check in", brain)
+        note = seen[-1]
+        assert note.endswith("check in") and "[needs-you cards" in note, note
+        assert 'answered it himself' in note and '"PDF please"' in note, note
+        assert "closed and ignored" in note and "left open" in note, note
+        assert len(out["cards"]) == 1 and out["cards"][0]["state"] == "open", out
+        msgs = threads.messages()
+        assert msgs[0] == {"who": "me", "text": "check in", "trace": []}, msgs[0]
+        assert msgs[1]["cards"] == [out["cards"][0]["id"]], msgs[1]
+        turn_with_cards(threads, store, threads.current, "thanks", brain)
+        assert seen[-1] == "thanks", "choices are told once, not every turn"
+        assert "cards" not in threads.messages()[-1], "a plain reply carries no cards"
+    check("the PM's next turn is told each choice, once; cards ride the reply", t_pm_sees_choices)
+
+    def t_supersede():
+        old = threads.messages()[1]["cards"][0]
+        r = verbs.present_decisions([{"machine": "self", "cid": c_ans,
+                                      "question": "Ship the PDF export today?"}])
+        assert store.get(old)["state"] == "superseded", store.get(old)
+        ids["new"] = r["presented"][0]["id"]
+    check("re-asking a session retires its older open card", t_supersede)
+
+    def t_reload():
+        store2, threads2 = DecisionStore(dpath), Threads(tpath)
+        msgs = store2.hydrate(threads2.messages())
+        card = msgs[1]["cards"][0]
+        assert card["state"] == "superseded" and card["question"] == "Ship the PDF export?", card
+        got = {c: store2.public(store2.get(i))["state"] for c, i in ids.items()}
+        assert got == {c_ans: "answered", c_close: "closed", c_leave: "left",
+                       "new": "open"}, got
+        assert store2.get(ids[c_ans])["text"] == "PDF please"
+        assert store2.left_open("self", sess(c_leave)), "leave-open survives a restart"
+        assert store2.present([{"machine": "self", "cid": "x"}])[0]["id"] not in store.cards
+    check("cards, choices and the typed answer survive a restart", t_reload)
+
+    # -- the HTTP endpoint the buttons hit -------------------------------------
+    class Router:
+        def thread_messages(self, tid=None):
+            return {"messages": store.hydrate(threads.messages(tid))}
+
+    lock = threading.Lock()
+    srv = chat_server.ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        chat_server.make_handler(Router(), verbs, guard, lambda: "test",
+                                 turn_lock=lock))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    http_port = srv.server_address[1]
+
+    def call(path, body=None):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{http_port}{path}",
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read())
+
+    def t_http():
+        with lock:                                   # a PM turn is in flight
+            r = call("/api/decision", {"id": ids["new"], "action": "answer",
+                                       "text": "yes, ship it"})
+        assert r["ok"] and r["card"]["state"] == "answered", r
+        _wait(lambda: sess(c_ans)["lastAnswer"] == "done: yes, ship it", what="send")
+        cards = call("/api/thread/messages")["messages"][1]["cards"]
+        assert cards[0]["state"] == "superseded", cards
+        assert not call("/api/decision", {"id": "d999", "action": "close"})["ok"]
+        assert not call("/api/decision", {"id": ids["new"], "action": "boom"})["ok"]
+    check("POST /api/decision acts mid-turn; messages come back with live cards", t_http)
+
+    def t_three_places():
+        names = [n for n, _d, _s in TOOLS]
+        assert "present_decisions" in names and "decide" not in names, names
+        out = MCPServer(verbs).handle({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "present_decisions", "arguments": {"items": []}}})
+        assert out["result"]["isError"], out
+        bare = Verbs(World(clients, ledger), ledger, clients, guard)
+        assert not bare.present_decisions([{"machine": "self", "cid": c_ans,
+                                            "question": "q"}])["ok"]
+        assert "left_open" not in bare.sweep()
+        persona = (Path(__file__).parent / "prompts" / "private.md").read_text()
+        assert "`present_decisions" in persona, "persona never mentions the tool"
+        actions = [a for a in ledger.actions if a.get("verb") == "decide"]
+        assert actions, "button presses are in the audit trail"
+    check("MCP tool + persona carry it; decide is not a PM tool; presses are audited",
+          t_three_places)
+
+    srv.shutdown()
+    client.stop()
+    mock.stop()
+    if failures:
+        print(f"\nFAILED: {len(failures)} — {failures}")
+        return 1
+    print("\nPASSED: needs-you cards")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())

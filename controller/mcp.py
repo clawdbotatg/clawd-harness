@@ -66,8 +66,30 @@ TOOLS = [
         "everything' / 'what needs me'. Items on a non-claude session carry "
         "`engine` — worth knowing, because a codex session's badge can go silent "
         "while its transcript is fine, so believe the transcript. Pair with "
-        "get_pins for the done-but-unverified queue, which a sweep omits.",
+        "get_pins for the done-but-unverified queue, which a sweep omits. "
+        "`left_open` (when present) = sessions he answered 'leave open' on; "
+        "they are deliberately absent from `items` — don't raise them.",
         _S({"max_items": _INT})),
+    ("present_decisions", "Show the operator the needs-you list as CARDS he "
+        "can tap, one per session — use this instead of writing the list as "
+        "text, every time you report sessions that need him (a sweep, a "
+        "triage of old sessions). Each item: {machine, cid, question, title?} "
+        "— `question` is the concrete thing he has to decide, in one or two "
+        "plain sentences, with enough context to answer without opening the "
+        "session; `title` defaults to the session's. Each card has three "
+        "buttons that act with no further turn from you: Custom response "
+        "(his text is sent to the session), Close and ignore (the session is "
+        "closed), Leave open (nothing happens; that session stays out of "
+        "sweeps for 3 days or until it changes). The cards show under your "
+        "reply, so do not repeat the items in your text. `skipped` names "
+        "items that were not shown and why (session gone, or he already "
+        "chose 'leave open') — do not raise those another way. You are told "
+        "what he chose at the start of your next turn. Not a write: no "
+        "confirm needed. ok:false = cards can't be drawn here; write a plain "
+        "list instead.",
+        _S({"items": {"type": "array", "items": _S(
+            {"machine": _STR, "cid": _STR, "question": _STR, "title": _STR},
+            ["machine", "cid", "question"])}}, ["items"])),
     ("get_attention", "Ranked queue of sessions needing a human, each with a "
         "suggested_action verb. Lighter than sweep (no tails/links).", _S({})),
     ("get_pins", "The 📌 pin board: sessions parked as \"coded, but a human "
@@ -319,6 +341,8 @@ class MCPServer:
             return v.sweep(a.get("max_items", 20))
         if name == "get_attention":
             return v.get_attention()
+        if name == "present_decisions":
+            return v.present_decisions(a.get("items") or [])
         if name == "get_pins":
             return v.get_pins(a.get("machine"))
         if name == "get_accounts":

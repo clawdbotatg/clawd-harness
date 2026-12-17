@@ -895,6 +895,40 @@
   .msg .pmopen { display:inline-block; margin-top:7px; padding:4px 10px; border:1px solid var(--accent);
                  color:var(--accent); border-radius:6px; font-size:11px; text-decoration:none; }
   .msg .pmopen:hover { background:var(--accent-bg); }
+  /* Needs-you cards: one per session under a PM reply, three buttons each
+     (pmCardEl). Buttons are thumb-sized and wrap to full rows on a phone. */
+  .pmcards { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
+  .pmcard { border:1px solid var(--edge-hi); border-left:2px solid var(--accent); background:var(--raised);
+            padding:10px; display:flex; flex-direction:column; gap:8px; min-width:0; }
+  .pmcard[data-state="answered"] { border-left-color:var(--ok); }
+  .pmcard[data-state="closed"] { border-left-color:var(--err); }
+  .pmcard[data-state="left"], .pmcard[data-state="superseded"] { border-left-color:var(--dim); }
+  .pmcard:not([data-state="open"]) .pmc-q { color:var(--dim); }
+  .pmc-h { display:flex; align-items:baseline; gap:8px; min-width:0; }
+  .pmc-t { flex:1 1 auto; min-width:0; font-weight:600; font-size:14px; color:var(--ink);
+           text-decoration:none; overflow-wrap:anywhere; }
+  a.pmc-t[href] { color:var(--accent); }
+  a.pmc-t[href]::after { content:" ↗"; font-weight:400; }
+  .pmc-m { flex:0 0 auto; font:11px var(--mono); color:var(--dim); }
+  .pmc-q { font-size:14px; line-height:1.4; overflow-wrap:anywhere; white-space:pre-wrap; }
+  .pmc-acts, .pmc-frow { display:flex; flex-wrap:wrap; gap:6px; }
+  .pmcard button { flex:1 1 auto; min-height:42px; padding:8px 8px; background:transparent;
+                   border:1px solid var(--edge-hi); color:var(--ink); font:inherit; font-size:13px;
+                   white-space:nowrap; cursor:pointer; touch-action:manipulation; }
+  .pmcard button:hover { border-color:var(--accent); }
+  .pmcard button.danger { color:var(--err); border-color:var(--err); }
+  .pmcard button.go { color:var(--accent); border-color:var(--accent); background:var(--accent-bg); }
+  .pmcard.busy button { opacity:.45; pointer-events:none; }
+  .pmc-form { display:flex; flex-direction:column; gap:6px; }
+  .pmc-form textarea { width:100%; box-sizing:border-box; min-height:84px; resize:vertical; padding:8px;
+                       background:var(--bg); color:var(--ink); border:1px solid var(--edge-hi);
+                       font:inherit; font-size:16px; }   /* 16px: iOS zooms the page on anything smaller */
+  .pmc-form textarea:focus { outline:none; border-color:var(--accent); }
+  .pmc-res { display:flex; align-items:center; gap:8px; font-size:13px; }
+  .pmc-rt { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+  .pmc-res button { flex:0 0 auto; min-height:36px; color:var(--dim); font-size:13px; }
+  .pmc-err { color:var(--err); font-size:13px; }
+  .pmc-form[hidden], .pmc-acts[hidden], .pmc-res[hidden], .pmc-err[hidden], .pmc-res button[hidden] { display:none; }
   /* PM thread tabs: same .stab look as session tabs, plus a subtle archive ✕ and
      trailing management controls (new / clear / show-archived). */
   #sessionbar .stab.pmtab .x { color:var(--dim); font-weight:700; padding:0 2px; margin-left:1px; border-radius:3px; }
@@ -12813,7 +12847,97 @@ function pmReplyBubble(m, typing) {
     a.textContent = '↗ open ' + (nav.cid ? (nav.title || nav.cid) : (nav.name || nav.pid));
     d.appendChild(a);
   }
+  if (m.cards && m.cards.length) {
+    const wrap = document.createElement('div'); wrap.className = 'pmcards';
+    m.cards.forEach(c => wrap.appendChild(pmCardEl(c)));
+    d.appendChild(wrap);
+  }
   return d;
+}
+// ── Needs-you cards. The PM's `present_decisions` tool turns its needs-you
+//    list into cards (controller/decisions.py); they ride a bot message as
+//    `cards`. Three buttons each, and a press goes straight to the controller
+//    (POST /pm/api/decision) — no PM turn. The reply is the card as it now
+//    stands, painted in place, so a resolved card stays in the feed as a
+//    record. Card text comes from a model: textContent only, never innerHTML.
+const PMC_DRAFT = 'pmcdraft:';        // a half-typed answer survives a reload / feed rebuild
+function pmCardDraft(id, v) {
+  try {
+    if (v === undefined) return localStorage.getItem(PMC_DRAFT + id) || '';
+    if (v) localStorage.setItem(PMC_DRAFT + id, v); else localStorage.removeItem(PMC_DRAFT + id);
+  } catch (e) {}
+  return '';
+}
+function pmCardEl(card) {
+  const el = document.createElement('div'); el.className = 'pmcard';
+  el.innerHTML = '<div class="pmc-h"><a class="pmc-t"></a><span class="pmc-m"></span></div>'
+    + '<div class="pmc-q"></div>'
+    + '<div class="pmc-acts"><button data-a="answer">✍️ Custom response</button>'
+    + '<button data-a="close" class="danger">🗑 Close and ignore</button>'
+    + '<button data-a="leave">⏳ Leave open</button></div>'
+    + '<div class="pmc-form" hidden><textarea rows="3" placeholder="Your answer. It is sent to this session."></textarea>'
+    + '<div class="pmc-frow"><button data-a="send" class="go">Send to session</button><button data-a="cancel">Cancel</button></div></div>'
+    + '<div class="pmc-res" hidden><span class="pmc-rt"></span><button data-a="undo" hidden>↩ undo</button></div>'
+    + '<div class="pmc-err" hidden></div>';
+  const ta = el.querySelector('textarea');
+  ta.oninput = () => pmCardDraft(el._card.id, ta.value);
+  ta.onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); pmCardAct(el, 'answer', ta.value); } };
+  el.onclick = e => {
+    const b = e.target.closest('button[data-a]'); if (!b) return;
+    const a = b.dataset.a;
+    if (a === 'answer') { el._form = true; pmPaintCard(el, el._card); ta.focus(); }
+    else if (a === 'cancel') { el._form = false; pmPaintCard(el, el._card); }
+    else if (a === 'send') pmCardAct(el, 'answer', ta.value);
+    else pmCardAct(el, a);
+  };
+  const draft = card.state === 'open' ? pmCardDraft(card.id) : '';
+  if (draft) { ta.value = draft; el._form = true; }
+  pmPaintCard(el, card);
+  return el;
+}
+function pmPaintCard(el, c) {
+  el._card = c; el.dataset.did = c.id; el.dataset.state = c.state;
+  const open = c.state === 'open';
+  const t = el.querySelector('.pmc-t');
+  t.textContent = c.title || c.cid;
+  const href = c.state !== 'closed' && c.link && pmNavHref(c.link);   // a closed session has nowhere to open
+  if (href) t.setAttribute('href', href); else t.removeAttribute('href');
+  el.querySelector('.pmc-m').textContent = c.machine || '';
+  el.querySelector('.pmc-q').textContent = c.question || '';
+  el.querySelector('.pmc-acts').hidden = !open || !!el._form;
+  el.querySelector('.pmc-form').hidden = !open || !el._form;
+  const res = {
+    answered: '✓ you answered: “' + (c.text || '') + '”',
+    closed: '🗑 closed and ignored',
+    left: '⏳ left open. Quiet for 3 days, or until the session changes.',
+    superseded: '↓ asked again in a newer list',
+  }[c.state] || (c.reopened ? '↩ reopened. The session is back.' : '');
+  el.querySelector('.pmc-res').hidden = !res;
+  el.querySelector('.pmc-rt').textContent = res;
+  const undo = el.querySelector('[data-a="undo"]');
+  undo.hidden = !(c.state === 'closed' || c.state === 'left');
+  undo.textContent = c.state === 'closed' ? '↩ undo (reopen)' : '↩ undo';
+}
+async function pmCardAct(el, action, text) {
+  if (el.classList.contains('busy')) return;            // a double tap is one press
+  const err = el.querySelector('.pmc-err');
+  if (action === 'answer' && !(text || '').trim()) {
+    err.textContent = 'Type a response first.'; err.hidden = false;
+    el.querySelector('textarea').focus();               // the tap on Send took the focus; give it back
+    return;
+  }
+  el.classList.add('busy'); err.hidden = true;
+  let r;
+  try { r = await pmApi('/api/decision', pmPost({ id: el._card.id, action, text: text || '' })); }
+  catch (e) { r = { ok: false, error: 'controller unreachable. Nothing was done; try again.' }; }
+  el.classList.remove('busy');
+  if (r && r.card) {
+    // keep the transcript copy in step, so a feed rebuild paints the same state
+    pmMessages.forEach(m => (m.cards || []).forEach((c, i) => { if (c.id === r.card.id) m.cards[i] = r.card; }));
+    if (r.card.state !== 'open') { el._form = false; if (r.ok) pmCardDraft(r.card.id, null); }
+    pmPaintCard(el, r.card);
+  }
+  if (!r || !r.ok) { err.textContent = (r && r.error) || 'That did not work.'; err.hidden = false; }
 }
 // Rebuild the whole feed from the stored transcript (on thread switch / load),
 // using the exact session vocabulary: user turn, then each bot turn's tools +
@@ -12970,7 +13094,7 @@ async function pmSend(text) {
   try { out = await pmApi('/api/chat', pmPost({ message: text })); }
   catch (e) { out = { reply: '⚠️ controller unreachable (/pm)', trace: [] }; }
   pmHideThinking();
-  const msg = { who: 'bot', text: out.reply || '(no reply)', trace: out.trace || [] };
+  const msg = { who: 'bot', text: out.reply || '(no reply)', trace: out.trace || [], cards: out.cards || [] };
   const stillHere = pmCurrent === tid;
   if (stillHere) {
     pmMessages.push(msg);

@@ -318,6 +318,35 @@ bridge) by `controller/test_relay_fleet.py`.
 
 ---
 
+### Needs-you cards (2026-12)
+
+The PM's "needs you" list is a set of cards, not prose. The PM calls
+`present_decisions(items=[{machine, cid, question}])`; each item is stored as a
+card (`controller/decisions.py`, file `.clawd-controller.decisions.json`) and
+attached by id to that turn's reply. The PM tab (`index.html`, `pmCardEl`)
+draws one card per session with three buttons:
+
+| button | what `POST /api/decision` does | card state |
+|---|---|---|
+| Custom response | sends the typed text to the session (like `ask`) | `answered` + the text |
+| Close and ignore | closes the session; **undo** reopens it from the closed history | `closed` |
+| Leave open | nothing; the session is left out of sweeps for 3 days, or until he prompts it or its `blocked_on` changes | `left` |
+
+- A press runs `Verbs.decide`. It needs no PM turn and does not take the turn
+  lock. It is not an MCP tool and is not behind the autonomy gate: that gate
+  limits the PM, and this is the operator. Every press is in the ledger's
+  audit trail.
+- The PM learns the choices two ways. The next operator turn starts with a
+  `[needs-you cards: …]` note (the brain sees it, the transcript doesn't). And
+  the server enforces it: `sweep` moves left-open sessions out of `items` into
+  `left_open`, and `present_decisions` returns them under `skipped`.
+- Cards are read live when the transcript is fetched, so a resolved card shows
+  what was chosen after a reload. A half-typed answer is kept in localStorage.
+- Telegram and the local `chat.html` can't draw buttons; they get the items as
+  a plain list.
+- Tests: `python3 -m controller.test_decisions`, `tools/pmcardprobe.mjs`
+  (phone-sized browser, real taps).
+
 ## The controller (the brain)
 
 A headless process that is **a relay client + a semantic projection + the task

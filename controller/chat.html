@@ -121,8 +121,15 @@ function navHref(r){
   return r.url || null;
 }
 const GREETING = "Hi — I'm your fleet PM. Ask me what needs your attention, or tell me to start work on a project.";
-function botEl(text, trace){
+function botEl(text, trace, cards){
   const d = add("bot", text || "(no reply)");
+  // Needs-you cards (present_decisions). This local page only lists them; the
+  // buttons live in the harness PM tab.
+  for (const c of (cards || [])){
+    const row = document.createElement("div");
+    row.textContent = "• " + c.title + " — " + c.question + (c.state === "open" ? "" : "  [" + c.state + "]");
+    d.appendChild(row);
+  }
   // Any read verb that built a deep link (open_session/open_project) → Open button.
   const nav = (trace || []).map(t => t.result)
     .filter(r => r && r.nav && navHref(r)).pop();
@@ -142,14 +149,14 @@ function botEl(text, trace){
   }
   return d;
 }
-function addBot(out){ return botEl(out.reply, out.trace); }
+function addBot(out){ return botEl(out.reply, out.trace, out.cards); }
 // Re-render the whole log from a thread's stored transcript (on thread switch).
 function renderLog(messages){
   log.innerHTML = "";
   if (!messages || !messages.length){ add("bot", GREETING); return; }
   for (const m of messages){
     if (m.who === "me") add("me", m.text);
-    else botEl(m.text, m.trace);
+    else botEl(m.text, m.trace, m.cards);
   }
 }
 

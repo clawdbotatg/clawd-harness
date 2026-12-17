@@ -66,7 +66,8 @@ class Guard:
 
 
 class Verbs:
-    def __init__(self, world, ledger, clients, guard, notes=None, irons_source=None):
+    def __init__(self, world, ledger, clients, guard, notes=None, irons_source=None,
+                 decisions=None):
         self.world = world
         self.ledger = ledger
         self.clients = clients
@@ -77,6 +78,9 @@ class Verbs:
         # frame (RelayFleet.irons_state). None = direct mode, where each
         # harness client carries its own `irons` (members are pids).
         self.irons_source = irons_source
+        # DecisionStore (needs-you cards), optional. None = no chat UI to draw
+        # them, and present_decisions says so.
+        self.decisions = decisions
 
     # ── read ──────────────────────────────────────────────────────────────
     def get_world(self, machine=None, pid=None, verbose=False):
@@ -268,6 +272,18 @@ class Verbs:
         max_items = max(1, min(int(max_items or 20), 30))
         items = self.world.attention(limit=max_items)
         _, by_proj, _ = self._iron_index()
+        # Sessions the operator answered "leave open" on a needs-you card stay
+        # out of the queue (controller/decisions.py); they are named in the
+        # `left_open` rollup so the PM knows they exist and why they're absent.
+        quiet, left_open = set(), []
+        if self.decisions is not None:
+            for mid, c in list(self.clients.items()):
+                for s in c.state()["sessions"]:
+                    card = self.decisions.left_open(mid, s)
+                    if card:
+                        quiet.add((mid, s["cid"]))
+                        left_open.append(self.decisions.quiet_row(card))
+            items = [it for it in items if (it["machine"], it["cid"]) not in quiet]
         enriched = 0
         for it in items:
             it.update(_iron_tag(by_proj, it["machine"], it.get("pid")))
@@ -299,6 +315,7 @@ class Verbs:
                         row["digest"] = s["digest"][:80]
                     working.append(row)
                 elif (st == "idle" and not s.get("pinned")
+                        and (mid, s["cid"]) not in quiet
                         and not self.ledger.task_for_cid(s["cid"])):
                     idle_no_task.append({"machine": mid, "cid": s["cid"],
                                          "title": (s.get("title") or s["cid"])[:60],
@@ -310,10 +327,126 @@ class Verbs:
         counts = {}
         for it in items:
             counts[it["sev"]] = counts.get(it["sev"], 0) + 1
-        return {"ok": True, "counts": counts, "items": items,
-                "working": working[:15],
-                "idle_no_task": idle_no_task[:15],
-                "stale_tasks": stale_tasks[:10]}
+        out = {"ok": True, "counts": counts, "items": items,
+               "working": working[:15],
+               "idle_no_task": idle_no_task[:15],
+               "stale_tasks": stale_tasks[:10]}
+        if left_open:
+            out["left_open"] = left_open[:20]
+        return out
+
+    # ── needs-you cards ───────────────────────────────────────────────────
+    def present_decisions(self, items):
+        """Show the operator one tappable card per needs-you session (see
+        controller/decisions.py). Read-shaped: it only draws cards. Sessions
+        that are gone, or that he already answered "leave open" on, are
+        skipped and named, so the model can't re-raise them."""
+        if self.decisions is None:
+            return {"ok": False, "error": "cards are not available here — "
+                    "write the items as a plain list instead"}
+        if not isinstance(items, list) or not items:
+            return {"ok": False, "error": "items must be a non-empty list of "
+                    "{machine, cid, question}"}
+        good, skipped, seen = [], [], set()
+        for it in items[:30]:
+            it = it if isinstance(it, dict) else {}
+            machine, cid = it.get("machine"), it.get("cid")
+            question = " ".join(str(it.get("question") or "").split())
+            row = {"machine": machine, "cid": cid}
+            if not (machine and cid and question):
+                skipped.append({**row, "why": "needs machine, cid and question"})
+                continue
+            c = self.clients.get(machine)
+            s = next((x for x in c.state()["sessions"] if x["cid"] == cid), None) if c else None
+            if not s:
+                skipped.append({**row, "why": "no such live session (closed?)"})
+                continue
+            card = self.decisions.left_open(machine, s)
+            if card:
+                skipped.append({**row, "why": "he chose 'leave open' on this; "
+                                "quiet for another "
+                                + self.decisions.quiet_row(card)["quiet_for"]})
+                continue
+            if (machine, cid) in seen:
+                continue
+            seen.add((machine, cid))
+            good.append({"machine": machine, "cid": cid, "pid": s.get("pid"),
+                         "title": (str(it.get("title") or "").strip()
+                                   or s.get("title") or cid)[:80],
+                         "question": question[:500],
+                         "link": self._harness_link(s.get("pid"), cid,
+                                                    machine=machine)})
+        cards = self.decisions.present(good)
+        out = {"ok": True,
+               "presented": [{"id": c["id"], "machine": c["machine"],
+                              "cid": c["cid"], "title": c["title"]} for c in cards],
+               "hint": "The chat draws these as cards under your reply. Do "
+                       "not repeat them in your text."}
+        if skipped:
+            out["skipped"] = skipped
+        return out
+
+    def decide(self, did, action, text=""):
+        """The OPERATOR pressing a button on a needs-you card. Not an MCP tool
+        and not behind the autonomy gate: that gate limits the PM, and this is
+        the human himself. Returns {ok, card} — the card as it now stands."""
+        st = self.decisions
+        card = st.get(did) if st is not None else None
+        if not card:
+            return {"ok": False, "error": "no such card"}
+        machine, cid = card["machine"], card["cid"]
+        c = self.clients.get(machine)
+
+        def fail(why):
+            return {"ok": False, "error": why, "card": st.public(card)}
+
+        def session():
+            return next((x for x in c.state()["sessions"] if x["cid"] == cid),
+                        None) if c else None
+
+        def do():
+            if action == "undo":
+                if card["state"] == "left":
+                    return {"ok": True, "card": st.resolve(did, "open", fp="")}
+                if card["state"] != "closed":
+                    return fail("nothing to undo")
+                if not c:
+                    return fail(f"{machine} is offline")
+                new_cid, err = c.reopen_session(cid)
+                if not new_cid:
+                    return fail(f"reopen failed: {err}")
+                return {"ok": True, "card": st.resolve(
+                    did, "open", cid=new_cid, reopened=True,
+                    link=self._harness_link(card.get("pid"), new_cid,
+                                            machine=machine))}
+            if card["state"] != "open":
+                return fail("already handled")
+            if action == "leave":
+                return {"ok": True, "card": st.resolve(
+                    did, "left", fp=_decision_fp(session()))}
+            if not c:
+                return fail(f"{machine} is offline")
+            if action == "answer":
+                msg = (text or "").strip()
+                if not msg:
+                    return fail("type a response first")
+                if not session():
+                    return fail("that session is gone")
+                if not c.send_message(cid, msg):
+                    return fail(f"could not reach {machine}")
+                return {"ok": True, "card": st.resolve(did, "answered", text=msg)}
+            if action == "close":
+                if session() and not c.close_session(cid):
+                    return fail(f"could not reach {machine}")
+                return {"ok": True, "card": st.resolve(did, "closed")}
+            return fail(f"unknown action: {action}")
+
+        result = do()
+        self.ledger.audit("decide", {"id": did, "action": action,
+                                     "machine": machine, "cid": cid,
+                                     "text": (text or "")[:200]},
+                          {"ok": result.get("ok"), "error": result.get("error")})
+        return result
 
     def get_accounts(self, machine=None):
         """Per-machine subscription health: which Claude login new sessions
@@ -1439,6 +1572,11 @@ class Verbs:
                     "name": proj.get("name"), "folder_kept": True}
         return self._gate("remove_project", {"machine": machine, "pid": pid,
                                              "confirm": confirm}, do)
+
+
+def _decision_fp(s):
+    from .decisions import fingerprint
+    return fingerprint(s)
 
 
 def _refused(why, **fields):
