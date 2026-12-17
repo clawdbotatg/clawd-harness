@@ -324,12 +324,13 @@ The PM's "needs you" list is a set of cards, not prose. The PM calls
 `present_decisions(items=[{machine, cid, question}])`; each item is stored as a
 card (`controller/decisions.py`, file `.clawd-controller.decisions.json`) and
 attached by id to that turn's reply. The PM tab (`index.html`, `pmCardEl`)
-draws one card per session with three buttons:
+draws one card per session with four buttons:
 
 | button | what `POST /api/decision` does | card state |
 |---|---|---|
 | Custom response | sends the typed text to the session (like `ask`) | `answered` + the text |
 | Close and ignore | closes the session; **undo** reopens it from the closed history | `closed` |
+| Document and close | the 📑 wrap path (`wrap_session`): the session writes its HANDOFF file and closes itself. A harness refusal leaves the card `open` with the reason. | `documenting`, then `documented` once the session is gone (**undo** reopens it). If the arm lapses and the session is still there, back to `open` with a `note`. |
 | Leave open | nothing; the session is left out of sweeps for 3 days, or until he prompts it or its `blocked_on` changes | `left` |
 
 - A press runs `Verbs.decide`. It needs no PM turn and does not take the turn
@@ -342,6 +343,11 @@ draws one card per session with three buttons:
   `left_open`, and `present_decisions` returns them under `skipped`.
 - Cards are read live when the transcript is fetched, so a resolved card shows
   what was chosen after a reload. A half-typed answer is kept in localStorage.
+- `documenting` is settled by `Verbs.settle_decisions`, run whenever cards are
+  read or pressed. The page polls a documenting card every 5 s with action
+  `status` (not audited).
+- The buttons are drawn by the page from the card's state, so cards already in
+  a chat pick up a new button after a hard-refresh.
 - Telegram and the local `chat.html` can't draw buttons; they get the items as
   a plain list.
 - Tests: `python3 -m controller.test_decisions`, `tools/pmcardprobe.mjs`

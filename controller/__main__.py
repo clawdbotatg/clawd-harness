@@ -170,6 +170,7 @@ def main(argv):
         from .decisions import turn_with_cards
 
         def run_turn(tid, text, run):
+            verbs.settle_decisions()         # 📑 cards whose session has closed since
             return turn_with_cards(threads, decisions, tid, text, run)
 
         class Router:
@@ -207,6 +208,7 @@ def main(argv):
                 return threads.summary()
 
             def thread_messages(self, tid=None):
+                verbs.settle_decisions()
                 return {"messages": decisions.hydrate(threads.messages(tid))}
 
             def new_thread(self, title=None):

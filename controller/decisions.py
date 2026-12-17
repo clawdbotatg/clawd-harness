@@ -2,15 +2,21 @@
 
 The PM calls `present_decisions(items)` instead of writing the list as prose.
 Each item becomes a **card** stored here. The chat UI draws one card per
-session with three buttons, and the buttons act straight through the
+session with four buttons, and the buttons act straight through the
 controller (`Verbs.decide`) — no PM turn:
 
-  answer  → the typed text is sent to that session
-  close   → the session is closed (closed history; undo = reopen)
-  leave   → nothing happens to the session; the card is acknowledged and the
-            session stays out of sweeps for LEAVE_S, or until it changes
+  answer   → the typed text is sent to that session
+  close    → the session is closed (closed history; undo = reopen)
+  document → 📑 wrap: the session writes its local HANDOFF-<stamp>.md and
+             closes itself. That takes a turn or two, so the card is
+             `documenting` until the session is gone, then `documented`.
+             If the session never closes, the card goes back to `open` with a
+             `note` saying so.
+  leave    → nothing happens to the session; the card is acknowledged and the
+             session stays out of sweeps for LEAVE_S, or until it changes
 
-A card's `state` is one of: open | answered | closed | left | superseded.
+A card's `state` is one of: open | answered | closed | documenting |
+documented | left | superseded.
 Cards are a plain JSON file, like the threads file. A thread message keeps
 only card ids (`cards`); `hydrate` swaps them for the live card when the UI
 reads the transcript, so a resolved card still shows what was chosen after a
@@ -27,8 +33,10 @@ import time
 
 LEAVE_S = 3 * 24 * 3600          # how long "leave open" keeps a session quiet
 KEEP = 400                       # cards kept on disk (oldest dropped)
+DOC_GRACE_S = 20                 # a wrap's arm shows in the roster well inside this
+DOC_TTL_S = 1800 + 120           # the harness's WRAP_TTL_S, plus slack
 _PUBLIC = ("id", "machine", "cid", "title", "question", "link", "state",
-           "text", "at", "resolved_at", "reopened")
+           "text", "at", "resolved_at", "reopened", "note")
 
 
 def fingerprint(s):
@@ -137,9 +145,19 @@ class DecisionStore:
             c["state"] = state
             c["resolved_at"] = None if state == "open" else time.time()
             c["told"] = False
+            c["note"] = ""
             c.update(fields)
             self.persist()
             return self.public(c)
+
+    def documenting(self, machine=None, cid=None):
+        """Cards whose session is writing its handoff right now (all of them,
+        or the one for this session)."""
+        with self._lock:
+            return [c for c in self.cards.values()
+                    if c["state"] == "documenting"
+                    and (machine is None
+                         or (c["machine"] == machine and c["cid"] == cid))]
 
     # -- "leave open" suppression ----------------------------------------------
     def left_open(self, machine, session):
@@ -171,9 +189,25 @@ class DecisionStore:
         with self._lock:
             for did in self.order:
                 c = self.cards[did]
-                if c["told"] or c["state"] in ("open", "superseded"):
+                if c["told"] or c["state"] == "superseded":
+                    continue
+                if c["state"] == "open" and not c.get("doc_failed"):
                     continue
                 who = f'"{c["title"]}" ({c["machine"]}/{c["cid"]})'
+                if c["state"] == "open":
+                    lines.append(f"- {who}: he chose document and close, but "
+                                 f"the session did NOT close. It is still "
+                                 f"open and probably has something to say: "
+                                 f"read its transcript_tail and tell him.")
+                elif c["state"] == "documenting":
+                    lines.append(f"- {who}: document and close. It is writing "
+                                 f"its handoff (HANDOFF-*.md) now and will "
+                                 f"close itself. Leave it alone; do not send "
+                                 f"it anything and do not raise it again.")
+                elif c["state"] == "documented":
+                    lines.append(f"- {who}: documented and closed. It wrote "
+                                 f"its handoff and closed itself; do not "
+                                 f"raise it again.")
                 if c["state"] == "answered":
                     lines.append(f'- {who}: he answered it himself. Sent to '
                                  f'the session: "{c["text"][:300]}"')
@@ -195,6 +229,7 @@ class DecisionStore:
             for did in ids:
                 if did in self.cards:
                     self.cards[did]["told"] = True
+                    self.cards[did]["doc_failed"] = False
             if ids:
                 self.persist()
 

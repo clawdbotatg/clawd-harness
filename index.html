@@ -895,13 +895,16 @@
   .msg .pmopen { display:inline-block; margin-top:7px; padding:4px 10px; border:1px solid var(--accent);
                  color:var(--accent); border-radius:6px; font-size:11px; text-decoration:none; }
   .msg .pmopen:hover { background:var(--accent-bg); }
-  /* Needs-you cards: one per session under a PM reply, three buttons each
-     (pmCardEl). Buttons are thumb-sized and wrap to full rows on a phone. */
+  /* Needs-you cards: one per session under a PM reply, four buttons each
+     (pmCardEl). Buttons are thumb-sized, two per row on a phone. */
   .pmcards { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
   .pmcard { border:1px solid var(--edge-hi); border-left:2px solid var(--accent); background:var(--raised);
             padding:10px; display:flex; flex-direction:column; gap:8px; min-width:0; }
   .pmcard[data-state="answered"] { border-left-color:var(--ok); }
-  .pmcard[data-state="closed"] { border-left-color:var(--err); }
+  .pmcard[data-state="closed"], .pmcard[data-state="documented"] { border-left-color:var(--err); }
+  .pmcard[data-state="documenting"] { border-left-color:var(--warn, var(--accent)); }
+  .pmcard[data-state="documenting"] .pmc-rt { animation:pmcpulse 1.6s ease-in-out infinite; }
+  @keyframes pmcpulse { 50% { opacity:.5; } }
   .pmcard[data-state="left"], .pmcard[data-state="superseded"] { border-left-color:var(--dim); }
   .pmcard:not([data-state="open"]) .pmc-q { color:var(--dim); }
   .pmc-h { display:flex; align-items:baseline; gap:8px; min-width:0; }
@@ -912,6 +915,9 @@
   .pmc-m { flex:0 0 auto; font:11px var(--mono); color:var(--dim); }
   .pmc-q { font-size:14px; line-height:1.4; overflow-wrap:anywhere; white-space:pre-wrap; }
   .pmc-acts, .pmc-frow { display:flex; flex-wrap:wrap; gap:6px; }
+  .pmc-acts { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  @media (min-width:720px) { .pmc-acts { grid-template-columns:repeat(4, auto); justify-content:start; } }
+  .pmc-acts button { white-space:normal; line-height:1.25; padding:6px 6px; }   /* the longest label takes two lines on a phone rather than being cut */
   .pmcard button { flex:1 1 auto; min-height:42px; padding:8px 8px; background:transparent;
                    border:1px solid var(--edge-hi); color:var(--ink); font:inherit; font-size:13px;
                    white-space:nowrap; cursor:pointer; touch-action:manipulation; }
@@ -12856,7 +12862,7 @@ function pmReplyBubble(m, typing) {
 }
 // ── Needs-you cards. The PM's `present_decisions` tool turns its needs-you
 //    list into cards (controller/decisions.py); they ride a bot message as
-//    `cards`. Three buttons each, and a press goes straight to the controller
+//    `cards`. Four buttons each, and a press goes straight to the controller
 //    (POST /pm/api/decision) — no PM turn. The reply is the card as it now
 //    stands, painted in place, so a resolved card stays in the feed as a
 //    record. Card text comes from a model: textContent only, never innerHTML.
@@ -12874,6 +12880,7 @@ function pmCardEl(card) {
     + '<div class="pmc-q"></div>'
     + '<div class="pmc-acts"><button data-a="answer">✍️ Custom response</button>'
     + '<button data-a="close" class="danger">🗑 Close and ignore</button>'
+    + '<button data-a="document" class="danger">📑 Document and close</button>'
     + '<button data-a="leave">⏳ Leave open</button></div>'
     + '<div class="pmc-form" hidden><textarea rows="3" placeholder="Your answer. It is sent to this session."></textarea>'
     + '<div class="pmc-frow"><button data-a="send" class="go">Send to session</button><button data-a="cancel">Cancel</button></div></div>'
@@ -12900,7 +12907,8 @@ function pmPaintCard(el, c) {
   const open = c.state === 'open';
   const t = el.querySelector('.pmc-t');
   t.textContent = c.title || c.cid;
-  const href = c.state !== 'closed' && c.link && pmNavHref(c.link);   // a closed session has nowhere to open
+  const gone = c.state === 'closed' || c.state === 'documented';
+  const href = !gone && c.link && pmNavHref(c.link);                  // a closed session has nowhere to open
   if (href) t.setAttribute('href', href); else t.removeAttribute('href');
   el.querySelector('.pmc-m').textContent = c.machine || '';
   el.querySelector('.pmc-q').textContent = c.question || '';
@@ -12909,14 +12917,37 @@ function pmPaintCard(el, c) {
   const res = {
     answered: '✓ you answered: “' + (c.text || '') + '”',
     closed: '🗑 closed and ignored',
+    documenting: '📑 documenting… it is writing its handoff, then it closes itself.',
+    documented: '📑 documented and closed. The handoff is in its project folder.',
     left: '⏳ left open. Quiet for 3 days, or until the session changes.',
     superseded: '↓ asked again in a newer list',
   }[c.state] || (c.reopened ? '↩ reopened. The session is back.' : '');
   el.querySelector('.pmc-res').hidden = !res;
   el.querySelector('.pmc-rt').textContent = res;
   const undo = el.querySelector('[data-a="undo"]');
-  undo.hidden = !(c.state === 'closed' || c.state === 'left');
-  undo.textContent = c.state === 'closed' ? '↩ undo (reopen)' : '↩ undo';
+  undo.hidden = !(gone || c.state === 'left');
+  undo.textContent = gone ? '↩ undo (reopen)' : '↩ undo';
+  // The server's own word on an open card (a 📑 that never closed). A press clears it.
+  const err = el.querySelector('.pmc-err');
+  if (open && c.note) { err.textContent = c.note; err.hidden = false; }
+  // 📑 is not instant: the session takes a turn or two. Ask again until it settles.
+  clearTimeout(el._poll); el._poll = 0;
+  if (c.state === 'documenting') el._poll = setTimeout(() => pmCardPoll(el), PMC_POLL_MS);
+}
+const PMC_POLL_MS = 5000;
+async function pmCardPoll(el) {
+  el._poll = 0;
+  if (!el.isConnected || el._card.state !== 'documenting') return;   // feed rebuilt, or settled
+  let r;
+  try { r = await pmApi('/api/decision', pmPost({ id: el._card.id, action: 'status' })); } catch (e) {}
+  if (!el.isConnected) return;
+  if (r && r.card) pmCardGot(el, r.card, true); else pmPaintCard(el, el._card);   // repaint re-arms the poll
+}
+function pmCardGot(el, card, ok) {
+  // keep the transcript copy in step, so a feed rebuild paints the same state
+  pmMessages.forEach(m => (m.cards || []).forEach((c, i) => { if (c.id === card.id) m.cards[i] = card; }));
+  if (card.state !== 'open') { el._form = false; if (ok) pmCardDraft(card.id, null); }
+  pmPaintCard(el, card);
 }
 async function pmCardAct(el, action, text) {
   if (el.classList.contains('busy')) return;            // a double tap is one press
@@ -12931,12 +12962,7 @@ async function pmCardAct(el, action, text) {
   try { r = await pmApi('/api/decision', pmPost({ id: el._card.id, action, text: text || '' })); }
   catch (e) { r = { ok: false, error: 'controller unreachable. Nothing was done; try again.' }; }
   el.classList.remove('busy');
-  if (r && r.card) {
-    // keep the transcript copy in step, so a feed rebuild paints the same state
-    pmMessages.forEach(m => (m.cards || []).forEach((c, i) => { if (c.id === r.card.id) m.cards[i] = r.card; }));
-    if (r.card.state !== 'open') { el._form = false; if (r.ok) pmCardDraft(r.card.id, null); }
-    pmPaintCard(el, r.card);
-  }
+  if (r && r.card) pmCardGot(el, r.card, r.ok);
   if (!r || !r.ok) { err.textContent = (r && r.error) || 'That did not work.'; err.hidden = false; }
 }
 // Rebuild the whole feed from the stored transcript (on thread switch / load),

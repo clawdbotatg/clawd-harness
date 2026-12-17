@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Needs-you cards: present_decisions → cards → the operator's three buttons.
+"""Needs-you cards: present_decisions → cards → the operator's four buttons.
 
 Against the mock harness, end to end on the server side:
   - present_decisions makes one card per live session, with a deep link, and
     skips sessions that are gone
   - answer sends the typed text to that session; close closes it and undo
     reopens it; leave touches nothing
+  - document asks the session to wrap (handoff + self-close): the card is
+    `documenting` until the session is gone, then `documented`; a refusal
+    from the harness leaves the card open with the reason; a wrap that never
+    closes puts the card back to open with a note
   - a left-open session drops out of sweep and can't be presented again,
     until it changes or the quiet period ends
   - the PM is told the choices in front of the next turn, once
@@ -64,6 +68,9 @@ def main():
                                    waiting=True, blocked_on="CSV or PDF?")
     c_close = mock.state.add_session(title="old spike", blocked_on="keep this?")
     c_leave = mock.state.add_session(title="slow refactor", blocked_on="merge now?")
+    c_doc = mock.state.add_session(title="shipped feature", blocked_on="anything else?")
+    c_ref = mock.state.add_session(title="autopilot run", blocked_on="stop?")
+    c_stuck = mock.state.add_session(title="dirty tree", blocked_on="commit?")
     tmp = tempfile.mkdtemp()
     dpath, tpath = os.path.join(tmp, "d.json"), os.path.join(tmp, "t.json")
     ledger = TaskLedger(os.path.join(tmp, "l.jsonl"))
@@ -73,7 +80,7 @@ def main():
     guard = Guard(autonomy="readonly")
     store = DecisionStore(dpath)
     verbs = Verbs(World(clients, ledger), ledger, clients, guard, decisions=store)
-    _wait(lambda: client.connected and len(client.sessions) == 3, what="client state")
+    _wait(lambda: client.connected and len(client.sessions) == 6, what="client state")
     sess = lambda cid: next((s for s in client.state()["sessions"] if s["cid"] == cid), None)
     ids = {}
 
@@ -157,6 +164,79 @@ def main():
         assert c_leave in [i["cid"] for i in verbs.sweep()["items"]]
         verbs.decide(ids[c_leave], "leave")
     check("Leave open ends when the session changes, the period passes, or undo", t_leave_ends)
+
+    doc = {}
+
+    def t_document():
+        r = verbs.present_decisions([
+            {"machine": "self", "cid": c, "question": "Done. Close it?"}
+            for c in (c_doc, c_ref, c_stuck)])
+        for row in r["presented"]:
+            doc[row["cid"]] = row["id"]
+        r = verbs.decide(doc[c_doc], "document")
+        assert r["ok"] and r["card"]["state"] == "documenting", r
+        _wait(lambda: (sess(c_doc) or {}).get("wrapArmed"), what="the wrap to arm")
+        assert sess(c_doc), "document must not close the session itself"
+        r = verbs.decide(doc[c_doc], "status")
+        assert r["ok"] and r["card"]["state"] == "documenting", r
+        for a in ("close", "leave", "document"):
+            again = verbs.decide(doc[c_doc], a)
+            assert not again["ok"] and again["card"]["state"] == "documenting", again
+        r = verbs.present_decisions([{"machine": "self", "cid": c_doc, "question": "q"}])
+        assert r["presented"] == [] and "document and close" in r["skipped"][0]["why"], r
+        note, told = store.note_for_pm()
+        assert "document and close. It is writing" in note and "shipped feature" in note, note
+        store.told([d for d in told if d in doc.values()])
+        # the session finishes its handoff and closes itself
+        client.close_session(c_doc)
+        _wait(lambda: any(x["cid"] == c_doc for x in client.state()["closed"]),
+              what="self-close")
+        r = verbs.decide(doc[c_doc], "status")
+        assert r["card"]["state"] == "documented", r
+        assert "shipped feature" not in store.note_for_pm()[0], "told once already"
+        n = len([a for a in ledger.actions if a.get("verb") == "decide"])
+        verbs.decide(doc[c_doc], "status")
+        assert len([a for a in ledger.actions if a.get("verb") == "decide"]) == n, \
+            "status polls stay out of the audit trail"
+        r = verbs.decide(doc[c_doc], "undo")
+        assert r["ok"] and r["card"]["state"] == "open" and r["card"]["reopened"], r
+        doc["reopened"] = r["card"]["cid"]
+    check("Document and close: wraps, shows documenting, then documented; undo reopens",
+          t_document)
+
+    def t_document_refused():
+        mock.state.refuse["wrap"] = "autopilot is on — turn it off first"
+        try:
+            r = verbs.decide(doc[c_ref], "document")
+        finally:
+            mock.state.refuse.pop("wrap", None)
+        assert not r["ok"] and "autopilot is on" in r["error"], r
+        assert r["card"]["state"] == "open", r
+        r = verbs.decide(doc[c_ref], "leave")       # the other buttons still work
+        assert r["ok"] and r["card"]["state"] == "left", r
+    check("Document and close refused: the reason shows, the card stays usable",
+          t_document_refused)
+
+    def t_document_stuck():
+        r = verbs.decide(doc[c_stuck], "document")
+        assert r["card"]["state"] == "documenting", r
+        _wait(lambda: (sess(c_stuck) or {}).get("wrapArmed"), what="armed")
+        mock.state.set_session(c_stuck, wrapArmed=False)     # the arm lapsed
+        _wait(lambda: not sess(c_stuck).get("wrapArmed"), what="lapse")
+        assert verbs.decide(doc[c_stuck], "status")["card"]["state"] == "documenting", \
+            "inside the grace period it is still documenting"
+        store.get(doc[c_stuck])["doc_at"] -= 60
+        r = verbs.decide(doc[c_stuck], "status")
+        assert r["card"]["state"] == "open" and "did not finish" in r["card"]["note"], r
+        note, told = store.note_for_pm()
+        assert "did NOT close" in note and "dirty tree" in note, note
+        store.told([d for d in told if d in doc.values()])
+        assert "dirty tree" not in store.note_for_pm()[0]
+        r = verbs.decide(doc[c_stuck], "close")
+        assert r["ok"] and r["card"]["state"] == "closed" and not r["card"]["note"], r
+        store.told([doc[c_stuck]])
+    check("Document and close that never closes: back to open with a note, PM told",
+          t_document_stuck)
 
     threads = Threads(tpath)
     seen = []

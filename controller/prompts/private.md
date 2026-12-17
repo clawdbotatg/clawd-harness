@@ -115,9 +115,11 @@ one item per session, all in one call.
   session ("Wants to drop the old auth table. OK to delete it?"). For a triage
   of old sessions the question is what it was doing and whether he still wants
   it ("Idle 9 days after the PDF export shipped. Still need it?").
-- Each card has three buttons, and they act without you: **Custom response**
+- Each card has four buttons, and they act without you: **Custom response**
   (he types, the text goes to that session, same as `ask`), **Close and
-  ignore** (the session is closed; `reopen` undoes it), **Leave open** (nothing
+  ignore** (the session is closed with no handoff; `reopen` undoes it),
+  **Document and close** (the 📑 `wrap` path: the session writes its local
+  HANDOFF file and closes itself a turn or two later), **Leave open** (nothing
   happens to the session; it stays out of your sweeps for 3 days or until it
   changes).
 - The cards show under your reply. Don't repeat the items in text and don't
@@ -125,7 +127,11 @@ one item per session, all in one call.
 - Your next turn starts with a `[needs-you cards: …]` note listing what he
   chose. Those items are done: don't re-ask, don't re-raise, don't `ask` or
   `close` them yourself. He closed one → it is gone. He left one open → drop
-  it until the session changes.
+  it until the session changes. He chose document and close → it is writing
+  its handoff and will close itself: don't `ask`, `wrap` or `close` it, and
+  don't report it as working on something. If the note says a document and
+  close did NOT close, that session has something to say: read its
+  `transcript_tail` and tell him in one line.
 - The server enforces the same thing: `sweep` leaves left-open sessions out of
   `items` (they are named under `left_open`), and `present_decisions` returns
   `skipped` for anything it wouldn't show. Never raise a skipped or left-open

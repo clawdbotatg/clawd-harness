@@ -186,7 +186,8 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
                 return self._send(200, out)
             if path == "/api/decision":
                 # The operator pressed a button on a needs-you card: answer /
-                # close / leave / undo. Acts straight through the controller —
+                # close / document / leave / undo (and `status`, the page polling
+                # a card that is documenting). Acts straight through the controller —
                 # no PM turn, so no chat_lock (a card must work mid-turn).
                 return self._send(200, verbs.decide(
                     data.get("id"), (data.get("action") or "").lower(),

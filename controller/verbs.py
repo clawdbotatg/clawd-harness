@@ -367,6 +367,10 @@ class Verbs:
                                 "quiet for another "
                                 + self.decisions.quiet_row(card)["quiet_for"]})
                 continue
+            if self.decisions.documenting(machine, cid):
+                skipped.append({**row, "why": "he chose 'document and close'; "
+                                "it is writing its handoff and will close itself"})
+                continue
             if (machine, cid) in seen:
                 continue
             seen.add((machine, cid))
@@ -404,11 +408,15 @@ class Verbs:
             return next((x for x in c.state()["sessions"] if x["cid"] == cid),
                         None) if c else None
 
+        self.settle_decisions()
+
         def do():
+            if action == "status":                  # the page polling a 📑 card
+                return {"ok": True, "card": st.public(card)}
             if action == "undo":
                 if card["state"] == "left":
                     return {"ok": True, "card": st.resolve(did, "open", fp="")}
-                if card["state"] != "closed":
+                if card["state"] not in ("closed", "documented"):
                     return fail("nothing to undo")
                 if not c:
                     return fail(f"{machine} is offline")
@@ -439,14 +447,62 @@ class Verbs:
                 if session() and not c.close_session(cid):
                     return fail(f"could not reach {machine}")
                 return {"ok": True, "card": st.resolve(did, "closed")}
+            if action == "document":
+                # 📑 the wrap path, same as his chip and the PM's `wrap` verb.
+                # The harness can refuse; then the card stays open and says why.
+                if not session():
+                    return fail("that session is gone")
+                why = c.wrap_session(cid)
+                if why:
+                    return fail(f"can't document and close: {why}")
+                return {"ok": True, "card": st.resolve(
+                    did, "documenting", doc_at=time.time(), gone_at=0)}
             return fail(f"unknown action: {action}")
 
         result = do()
+        if action == "status":
+            return result
         self.ledger.audit("decide", {"id": did, "action": action,
                                      "machine": machine, "cid": cid,
                                      "text": (text or "")[:200]},
                           {"ok": result.get("ok"), "error": result.get("error")})
         return result
+
+    def settle_decisions(self):
+        """Move 📑 `documenting` cards on: the session is gone → `documented`;
+        the arm lapsed and the session is still there → back to `open` with a
+        note (the wrap didn't end, so it has something to say). Cheap; called
+        whenever cards are read or pressed."""
+        st = self.decisions
+        if st is None:
+            return
+        from .decisions import DOC_GRACE_S, DOC_TTL_S
+        now = time.time()
+        for card in st.documenting():
+            c = self.clients.get(card["machine"])
+            if not c or not c.connected:
+                continue                            # can't tell; ask again later
+            state = c.state()
+            cid, age = card["cid"], now - (card.get("doc_at") or 0)
+            s = next((x for x in state["sessions"] if x["cid"] == cid), None)
+            if s is None:
+                # In the closed history = certain. Otherwise wait for a second
+                # look: a roster that is still loading after a reconnect is
+                # briefly empty.
+                filed = any(r.get("cid") == cid for r in state.get("closed") or [])
+                if not filed and not card.get("gone_at"):
+                    card["gone_at"] = now
+                    continue
+                if filed or now - card["gone_at"] >= 10:
+                    st.resolve(card["id"], "documented", told=card.get("told"))
+                continue
+            card["gone_at"] = 0
+            armed = s.get("wrapArmed") or s.get("wrapClosing")
+            if (age > DOC_GRACE_S and not armed) or age > DOC_TTL_S:
+                st.resolve(card["id"], "open", doc_failed=True,
+                           note="Document and close did not finish: the "
+                                "session is still open. It may have something "
+                                "to say. Open it, or pick again.")
 
     def get_accounts(self, machine=None):
         """Per-machine subscription health: which Claude login new sessions

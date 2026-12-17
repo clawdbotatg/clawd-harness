@@ -395,7 +395,8 @@ def _make_handler(state):
             elif t in ("send", "wrap"):      # 📑 wrap = arm + a send (the arm is server-internal)
                 cid = f.get("cid")
                 text = f.get("text", "")
-                state.set_session(cid, busy=True, status="working", promptCount=1)
+                state.set_session(cid, busy=True, status="working", promptCount=1,
+                                  **({"wrapArmed": True} if t == "wrap" else {}))
                 state.broadcast({"type": "hook", "cid": cid, "event": "UserPromptSubmit",
                                  "busy": True, "waiting": False, "tool": None,
                                  "data": {"prompt": text}})
