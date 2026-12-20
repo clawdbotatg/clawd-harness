@@ -2593,15 +2593,129 @@ def _parse_reset(ts):
         return None
 
 
-def _weekly_reset(usage):
+# ── per-model routing (Austin, 12-20) ────────────────────────────────────────
+# A usage payload carries model-scoped windows ('7d fable', '7d opus') next to
+# the plan-wide ones. A full Fable window walls Fable only: an Opus session on
+# that pool runs fine. So "how full is this pool" depends on the model the
+# session runs. `fam` everywhere below is a model family ("fable", "opus",
+# "sonnet", "haiku") or None = unknown, which means the old rule (the fleet
+# needs Fable, every window counts). Sessions report their model from the
+# transcript (s.model); a session with no model yet runs the CLI default,
+# which is the `model` in ~/.claude/settings.json unless SUB_SPAWN_MODEL says.
+MODEL_FAMILIES = ("fable", "opus", "sonnet", "haiku")
+SUB_SPAWN_MODEL = os.environ.get("SUB_SPAWN_MODEL", "")
+_spawn_fam_cache = {"at": 0.0, "fam": None}
+
+
+def _model_family(model):
+    """'claude-opus-5-5' → 'opus'; 'opus' → 'opus'; '' / unknown → None."""
+    m = str(model or "").lower()
+    for f in MODEL_FAMILIES:
+        if f in m:
+            return f
+    return None
+
+
+def _spawn_family():
+    """The model family a fresh claude starts on (cached 60 s)."""
+    now = time.time()
+    if now - _spawn_fam_cache["at"] < 60:
+        return _spawn_fam_cache["fam"]
+    fam = _model_family(SUB_SPAWN_MODEL)
+    if fam is None and not SUB_SPAWN_MODEL:
+        try:
+            with open(os.path.expanduser("~/.claude/settings.json")) as f:
+                fam = _model_family(json.load(f).get("model"))
+        except Exception:
+            fam = None
+    _spawn_fam_cache.update(at=now, fam=fam)
+    return fam
+
+
+def _needs_fable(fam):
+    return fam is None or fam == "fable"
+
+
+def _window_counts(w, fam):
+    """Does usage window `w` limit a session on model family `fam`? Plan-wide
+    windows ('5h', '7d') always do; a model-scoped one only for its model.
+    fam None (unknown) counts every window — the pre-12-20 rule."""
+    if fam is None:
+        return True
+    wf = _model_family(f"{w.get('key', '')} {w.get('label', '')}")
+    return wf is None or wf == fam
+
+
+def _usage_pct(usage, fam=None):
+    """The pool's most-constrained window for a session on `fam`, or None
+    with no reading. fam None = usage['pct'] unchanged."""
+    u = usage or {}
+    pct = u.get("pct")
+    if pct is None or fam is None:
+        return pct
+    used, every = [], []
+    for w in u.get("windows") or []:
+        try:
+            v = float(w.get("used"))
+        except (TypeError, ValueError):
+            continue
+        every.append(v)
+        if _window_counts(w, fam):
+            used.append(v)
+    # pct above every window = a number the windows don't explain (a
+    # refusal, a header reading): trust it as-is
+    if not used or pct > max(every):
+        return pct
+    return round(max(used), 1)
+
+
+def _session_need(s=None):
+    """Model family session `s` runs (its transcript's model), else the
+    family a fresh claude starts on. None = unknown → the Fable rule."""
+    return _model_family(getattr(s, "model", "") if s else "") \
+        or _spawn_family()
+
+
+def _acct_pct(a, fam=None):
+    """Account `a`'s most-constrained window for a session on `fam`."""
+    return _usage_pct(getattr(a, "usage", None), fam)
+
+
+def _acct_walled(a, fam=None, now=None):
+    """True while a CLI-confirmed wall covers a session on `fam`. A wall on
+    one model's window (wall_model) leaves the other models free."""
+    now = time.time() if now is None else now
+    if now >= getattr(a, "walled_until", 0.0):
+        return False
+    wm = getattr(a, "wall_model", "")
+    return not wm or fam is None or fam == wm
+
+
+def _acct_routable(a, fam=None):
+    """The capability gate for a session on `fam`: only Fable is gated."""
+    if not _needs_fable(fam):
+        return True
+    return a.routable()
+
+
+def _pct_or_full(acct, fam=None):
+    """_acct_pct(acct, fam), with no reading counted as full (100)."""
+    p = _acct_pct(acct, fam) if acct is not None else None
+    return 100.0 if p is None else p
+
+
+def _weekly_reset(usage, fam=None):
     """Soonest WEEKLY reset (epoch s) across an account's cached usage
     windows — every weekly window's label starts '7d' (incl. model-scoped
-    ones like '7d fable'). The 5h window is deliberately ignored: it cycles
+    ones like '7d fable', which only count for their own model — see
+    _window_counts). The 5h window is deliberately ignored: it cycles
     all day on every pool and says nothing about whose weekly capacity is
     about to be forfeited."""
     soonest = None
     for w in (usage or {}).get("windows") or []:
         if not str(w.get("label", "")).startswith("7d"):
+            continue
+        if not _window_counts(w, fam):
             continue
         t = _parse_reset(w.get("resets"))
         if t and (soonest is None or t < soonest):
@@ -3087,7 +3201,7 @@ class Account:
 
     def __init__(self, name, config_dir="", email="", org="", org_name="",
                  tier="", ready=False, created=0.0, usage=None, fable_seen=0.0,
-                 walled_until=0.0, wall_kind=""):
+                 walled_until=0.0, wall_kind="", wall_model=""):
         self.name = name
         self.config_dir = config_dir
         self.email = email
@@ -3105,6 +3219,8 @@ class Account:
         self.walled_until = walled_until or 0.0  # CLI-confirmed pool wall; stronger than
                                                  # a lagging usage percentage. Persisted.
         self.wall_kind = wall_kind or ""         # "session" | "weekly" (expiry source)
+        self.wall_model = wall_model or ""       # "" = whole pool; "fable" = only that
+                                                 # model's window is full (others run)
         self.error = ""                          # last poll error (in-memory)
         self.broken = False                      # ready but credentials now refused →
                                                  # excluded from routing until re-sign-in
@@ -3128,6 +3244,7 @@ class Account:
                 "ready": self.ready, "fable_seen": self.fable_seen,
                 "walled_until": self.walled_until,
                 "wall_kind": self.wall_kind,
+                "wall_model": self.wall_model,
                 "created": self.created, "usage": self.usage}
 
     def record_usage(self, pct, windows, now=None):
@@ -3158,8 +3275,10 @@ class Account:
         """False iff the capability gate says this pool can't do the fleet's
         work right now. Deliberately NOT folded into `broken`: the account
         stays listed, signed in, and manually selectable — it is skipped by
-        the router, not evicted from the roster."""
+        the router, not evicted from the roster. Fable-only: an Opus session
+        asks _acct_routable, which skips this gate."""
         return not (SUB_REQUIRE_FABLE and self.fable() is False)
+
 
     def meta(self, active=False):
         pct = (self.usage or {}).get("pct")
@@ -3177,6 +3296,7 @@ class Account:
                 "windows": (self.usage or {}).get("windows") or [],
                 "checkedAt": (self.usage or {}).get("checkedAt"),
                 "walledUntil": self.walled_until if self.walled_until > time.time() else 0,
+                "wallModel": self.wall_model if self.walled_until > time.time() else "",
                 "wallKind": self.wall_kind if self.walled_until > time.time() else "",
                 "error": self.error,
                 "loginExpiresAt": self.login_expires or None,
@@ -7015,7 +7135,7 @@ class SessionManager:
                 continue
             if e["name"] in unwall:
                 print(f"[accounts] {e['name']} quarantine dropped ({UNWALL_FILE.name})", flush=True)
-                e = {**e, "walled_until": 0.0, "wall_kind": ""}
+                e = {**e, "walled_until": 0.0, "wall_kind": "", "wall_model": ""}
             a = Account(name=e["name"], config_dir=e.get("config_dir", ""),
                         email=e.get("email", ""), org=e.get("org", ""),
                         org_name=e.get("org_name", ""), tier=e.get("tier", ""),
@@ -7023,7 +7143,17 @@ class SessionManager:
                         created=e.get("created", 0.0), usage=e.get("usage"),
                         fable_seen=e.get("fable_seen", 0.0),
                         walled_until=e.get("walled_until", 0.0),
-                        wall_kind=e.get("wall_kind", ""))
+                        wall_kind=e.get("wall_kind", ""),
+                        wall_model=e.get("wall_model", ""))
+            if "wall_model" not in e and a.walled_until > time.time():
+                # A wall saved before 12-20 was always whole-pool. If the
+                # only full window is one model's, it was that model's wall.
+                fams = {_model_family(f"{w.get('key', '')} {w.get('label', '')}")
+                        for w in (a.usage or {}).get("windows") or []
+                        if isinstance(w.get("used"), (int, float))
+                        and w["used"] >= SUB_HOT}
+                if len(fams) == 1 and None not in fams:
+                    a.wall_model = fams.pop()
             if not a.org_name:
                 # registries predating org_name (and BROKEN logins, whose
                 # token-bound profile fetch can never run) still deserve a
@@ -7547,7 +7677,7 @@ class SessionManager:
             active = self.active_account
             return {"type": "accounts", "active": active,
                     "auto": SUB_AUTOSWITCH,
-                    "best": self._best_account(),   # what a new session would pick now
+                    "best": self._best_account(_session_need()),   # what a new session would pick now
                     "accounts": [a.meta(active=(a.name == active))
                                  for a in self._ordered_accounts()],
                     # The second engine's plan, informational only: codex is
@@ -7662,7 +7792,7 @@ class SessionManager:
               f"{s.cid[:8] if s else 'FAILED'}", flush=True)
         return s
 
-    def _route_key(self, a):
+    def _route_key(self, a, fam=None):
         """Sort key for 'which pool should we spend right now' (lower wins):
         CAPABLE pools before ones the model gate rejects (a plan that can't do
         fable is worth less than any amount of headroom — see
@@ -7676,24 +7806,24 @@ class SessionManager:
         strand themselves can rank an unfiltered roster and still get the best
         available pool. Callers reading positional terms (_maybe_autoswitch)
         index via the KEY_* names below; keep those in step with the tuple."""
-        pct = (a.usage or {}).get("pct")
+        pct = _acct_pct(a, fam)
         pct = 100.0 if pct is None else pct
-        reset = _weekly_reset(a.usage)
-        return (not a.routable(), pct >= SUB_HOT, reset is None,
+        reset = _weekly_reset(a.usage, fam)
+        return (not _acct_routable(a, fam), pct >= SUB_HOT, reset is None,
                 reset or 0.0, pct,
                 not a.token)    # same-pool tie: the login that never expires
 
     # Positional names for _route_key's tuple — see the docstring above.
     KEY_CAP, KEY_HOT, KEY_NORESET, KEY_RESET, KEY_PCT, KEY_TOKEN = range(6)
 
-    def _routable_first(self, accounts):
+    def _routable_first(self, accounts, fam=None):
         """`accounts` narrowed to pools the capability gate allows — falling
         back to the WHOLE list when that would leave nothing. Routing to a
         fable-less plan is bad; routing nowhere is worse, so the gate is a
         preference of last resort, never a way to strand the fleet."""
-        if not SUB_REQUIRE_FABLE:
+        if not SUB_REQUIRE_FABLE or not _needs_fable(fam):
             return list(accounts)
-        ok = [a for a in accounts if a.routable()]
+        ok = [a for a in accounts if _acct_routable(a, fam)]
         if ok:
             self._stranded_warned = False        # re-arm: say it again if it recurs
             return ok
@@ -7763,7 +7893,7 @@ class SessionManager:
             self._poll_now.set()                 # refresh it now, not next TTL
         self.broadcast_accounts()
 
-    def _blind_alternative(self, exclude_org=None, exclude_name=None):
+    def _blind_alternative(self, exclude_org=None, exclude_name=None, fam=None):
         """The best READY login to bet on when every MEASURED pool is dead:
         signed in, not broken, not quarantined, and not carrying a fresh
         reading that already says hot/exhausted. An unmeasured or long-stale
@@ -7779,8 +7909,7 @@ class SessionManager:
         with self.lock:
             alts = []
             for a in self.accounts.values():
-                if not (a.ready and not a.broken
-                        and now >= getattr(a, "walled_until", 0.0)):
+                if not (a.ready and not a.broken and not _acct_walled(a, fam, now)):
                     continue
                 if exclude_name and a.name == exclude_name:
                     continue
@@ -7789,12 +7918,13 @@ class SessionManager:
                 u = a.usage or {}
                 fresh = (u.get("pct") is not None
                          and now - (u.get("checkedAt") or 0) < 3 * USAGE_TTL)
-                if fresh and u["pct"] >= SUB_HOT:
+                if fresh and _acct_pct(a, fam) >= SUB_HOT:
                     continue                     # measured hot = certain failure
                 alts.append(a)
         if not alts:
             return None
-        return min(self._routable_first(alts), key=self._route_key)
+        return min(self._routable_first(alts, fam),
+                   key=lambda a: self._route_key(a, fam))
 
     def _blind_log(self, s, alt, what):
         u = alt.usage or {}
@@ -7805,7 +7935,7 @@ class SessionManager:
               f"({'no reading' if age is None else f'reading {age:.0f}h old'}); "
               "its first turn refreshes it", flush=True)
 
-    def _candidates(self):
+    def _candidates(self, fam=None):
         """(fresh, stale_cool): the ready, non-broken accounts that hold a
         usage reading, split by age. `fresh` (< 3×USAGE_TTL) is what every
         router path ranks first. `stale_cool` is the fallback tier — readings
@@ -7818,14 +7948,14 @@ class SessionManager:
         with self.lock:
             have = [a for a in self.accounts.values()
                     if a.ready and not a.broken
-                    and now >= getattr(a, "walled_until", 0.0)
+                    and not _acct_walled(a, fam, now)
                     and (a.usage or {}).get("pct") is not None]
         fresh, stale = [], []
         for a in have:
             age = now - (a.usage.get("checkedAt") or 0)
             if age < 3 * USAGE_TTL:
                 fresh.append(a)
-            elif age < USAGE_STALE_TRUST and a.usage["pct"] < SUB_HOT:
+            elif age < USAGE_STALE_TRUST and _acct_pct(a, fam) < SUB_HOT:
                 stale.append(a)
         return fresh, stale
 
@@ -7846,7 +7976,7 @@ class SessionManager:
         # limit" (5h 3%, 7d 98%) yet was quarantined as a session wall for
         # five hours — two days early. Only a snapshot with no full window
         # (the 09-03 stale-47% case) falls back to the kind the scan read.
-        full, resets, seen = [], [], []
+        full, resets, seen, full_fams = [], [], [], set()
         for w in (acct.usage or {}).get("windows") or []:
             label = str(w.get("label", "")).lower()
             reset = _parse_reset(w.get("resets"))
@@ -7860,6 +7990,7 @@ class SessionManager:
                 continue
             if used is not None and used >= SUB_HOT:
                 full.append((reset, label))
+                full_fams.add(_model_family(f"{w.get('key', '')} {label}"))
             if (kind == "weekly" and label.startswith("7d")) \
                     or (kind != "weekly" and label == "5h"):
                 resets.append(reset)
@@ -7872,49 +8003,62 @@ class SessionManager:
         else:
             until = now + (WALL_WEEKLY_FALLBACK if kind == "weekly"
                            else WALL_SESSION_FALLBACK)
+        # Only one model's window full (e.g. '7d fable') = that model is
+        # walled; the plan still runs the others. Any plan-wide window full,
+        # or no full window at all, walls the whole pool.
+        wall_model = (next(iter(full_fams)) if len(full_fams) == 1
+                      and None not in full_fams else "")
         pool = acct.org or ("\x00solo:" + acct.name)
         with self.lock:
             members = [a for a in self.accounts.values()
                        if (a.org or ("\x00solo:" + a.name)) == pool]
             for a in members:
-                if until >= getattr(a, "walled_until", 0.0):
-                    a.walled_until = until
-                    a.wall_kind = kind
-        print(f"[accounts] {acct.name} pool quarantined after a confirmed "
+                if a.walled_until <= now:        # no live wall: take the new one
+                    a.walled_until, a.wall_kind, a.wall_model = until, kind, wall_model
+                    continue
+                # merge with a live wall: the later expiry, and the wider
+                # scope (two different models, or either whole-pool → whole)
+                if a.wall_model != wall_model:
+                    a.wall_model = ""
+                if until >= a.walled_until:
+                    a.walled_until, a.wall_kind = until, kind
+        print(f"[accounts] {acct.name} pool quarantined"
+              f"{f' for {wall_model} only' if wall_model else ''} after a confirmed "
               f"{kind} wall until "
               f"{time.strftime('%m-%d %H:%M:%S', time.localtime(until))}"
               + (f" ({' · '.join(seen)})" if seen else ""), flush=True)
         self.save_registry()
         return until
 
-    def _pick_pool(self, fresh, stale, key):
+    def _pick_pool(self, fresh, stale, key, fam=None):
         """min(fresh, key) — unless that pick is hot or incapable and the
         stale-cool tier holds something better. Logs the stale route once
         per target (re-armed when a fresh pick resumes), because a stale
         route is a poller problem announcing itself, not a quiet success."""
         def ok(a):
-            return (a is not None and a.routable()
-                    and (a.usage or {}).get("pct", 100.0) < SUB_HOT)
-        best = min(self._routable_first(fresh), key=key) if fresh else None
+            p = _acct_pct(a, fam) if a is not None else None
+            return (a is not None and _acct_routable(a, fam)
+                    and (100.0 if p is None else p) < SUB_HOT)
+        best = min(self._routable_first(fresh, fam), key=key) if fresh else None
         if ok(best) or not stale:
             if best is not None:
                 self._stale_route_noted = ""
             return best
-        alt = min(self._routable_first(stale), key=key)
+        alt = min(self._routable_first(stale, fam), key=key)
         if not ok(alt) and best is not None:
             return best
         if getattr(self, "_stale_route_noted", "") != alt.name:
             self._stale_route_noted = alt.name
             age = (time.time() - (alt.usage.get("checkedAt") or 0)) / 60
-            bp = (best.usage or {}).get("pct") if best else None
+            bp = _acct_pct(best, fam) if best else None
             print(f"[accounts] every fresh pool is hot"
                   f"{f' (best fresh: {best.name} {bp:.0f}%)' if best else ''}"
                   f" — routing to {alt.name} on a {age:.0f}-min-old reading "
-                  f"({alt.usage['pct']:.0f}%); a session there renews its "
+                  f"({_acct_pct(alt, fam):.0f}%); a session there renews its "
                   "token and the reading heals", flush=True)
         return alt
 
-    def _best_account(self):
+    def _best_account(self, fam=None):
         """The ready account the router would spend RIGHT NOW: the
         non-exhausted pool whose weekly window resets soonest — NOT the most
         headroom (that's only the tie-break; see _route_key), and only from
@@ -7928,8 +8072,9 @@ class SessionManager:
         Every handoff path (both rescues, the sweep, the rebalance) picks its
         target through here, so gating this one function is what keeps a
         fable-less pool from being the answer to 'where should this go'."""
-        fresh, stale = self._candidates()
-        best = self._pick_pool(fresh, stale, self._route_key)
+        fresh, stale = self._candidates(fam)
+        best = self._pick_pool(fresh, stale,
+                               lambda a: self._route_key(a, fam), fam)
         return best.name if best else None
 
     # -- prompt-time preflight (ON-DEMAND-SUB-ROUTING-PLAN.md, stages 1–2) -----
@@ -7947,19 +8092,19 @@ class SessionManager:
         with self.lock:
             return self._route_locks.setdefault(cid, threading.Lock())
 
-    def _pool_key(self, a):
+    def _pool_key(self, a, fam=None):
         """Headroom-first sort key for PROMPT-TIME routing (lower wins):
         capable, then cool (< SUB_HOT), then MOST remaining headroom, with the
         weekly-reset clock only breaking ties. Deliberately the inverse
         emphasis of _route_key (reset-soonest first), which keeps governing
         spawn-time choice and the eager sweep while they exist — the plan
         records the reversal, don't 'fix' either to match the other."""
-        pct = (a.usage or {}).get("pct")
+        pct = _acct_pct(a, fam)
         pct = 100.0 if pct is None else pct
-        reset = _weekly_reset(a.usage)
-        return (not a.routable(), pct >= SUB_HOT, pct, reset is None, reset or 0.0)
+        reset = _weekly_reset(a.usage, fam)
+        return (not _acct_routable(a, fam), pct >= SUB_HOT, pct, reset is None, reset or 0.0)
 
-    def _prompt_pool(self):
+    def _prompt_pool(self, fam=None):
         """Best usable ORGANIZATION pool for a prompt right now, or None when
         no reading exists at all (routing on a blind guess is the one thing
         the plan forbids — a stale-but-cool reading is not blind, see
@@ -7974,11 +8119,12 @@ class SessionManager:
                 if cur is None or a.name < cur.name:  # deterministic representative
                     pools[k] = a
             return list(pools.values())
-        fresh, stale = self._candidates()
+        fresh, stale = self._candidates(fam)
         # an org with a fresh reading never falls back to a sibling's stale one
         fresh_orgs = {a.org for a in fresh if a.org}
         stale = [a for a in stale if a.org not in fresh_orgs]
-        return self._pick_pool(collapse(fresh), collapse(stale), self._pool_key)
+        return self._pick_pool(collapse(fresh), collapse(stale),
+                               lambda a: self._pool_key(a, fam), fam)
 
     def _route_decision(self, s):
         """(decision, target Account|None, reason) for delivering session
@@ -7987,30 +8133,32 @@ class SessionManager:
         moves to a cool one, healthy-to-healthy only past SUB_HYSTERESIS,
         stale usage stays put, same-org never moves."""
         now = time.time()
+        fam = _session_need(s)
         cur = self.accounts.get(s.account)
-        best = self._prompt_pool()
+        best = self._prompt_pool(fam)
         if best is None:
             return ("stay", None, "no fresh usable pool to compare — not moving blind")
         cur_u = (cur.usage or {}) if cur else {}
         cur_fresh = (cur_u.get("pct") is not None
                      and now - (cur_u.get("checkedAt") or 0) < 3 * USAGE_TTL)
-        cur_pct = 100.0 if cur_u.get("pct") is None else cur_u["pct"]
+        cur_pct = 100.0 if cur_u.get("pct") is None else _acct_pct(cur, fam)
         cur_dead = (cur is None or cur.broken
-                    or now < getattr(cur, "walled_until", 0.0)
+                    or _acct_walled(cur, fam, now)
                     or (cur_fresh and cur_pct >= SUB_EXHAUSTED))
         login_dead = cur is not None and cur.broken
         if cur and cur.org and best.org and cur.org == best.org and not login_dead:
             return ("stay", None, "best pool shares this org — one limit, a move buys nothing")
         if best.name == s.account:
             return ("stay", None, "already on the best pool")
-        best_pct = (best.usage or {}).get("pct", 100.0)
+        best_pct = _acct_pct(best, fam)
+        best_pct = 100.0 if best_pct is None else best_pct
         if cur_dead:
             if best_pct < SUB_EXHAUSTED:
                 return ("move", best,
                         "current login is dead — moving to a working login"
                         if login_dead else "current plan drained or refused")
             return ("stay", None, "current plan drained but nowhere usable to go")
-        if cur and not cur.routable() and best.routable():
+        if cur and not _acct_routable(cur, fam) and _acct_routable(best, fam):
             return ("move", best, "current plan can't run the fleet's model")
         if not cur_fresh:
             return ("stay", None, "current usage stale — keeping the usable pool we have")
@@ -8062,10 +8210,11 @@ class SessionManager:
         with self.lock:
             accts = list(self.accounts.values())
         live_orgs = {a.org for a in accts if a.ready and not a.broken and a.org}
+        fam = _session_need(s)
         known, unknown = [], []
         for a in accts:
-            if not (a.ready and a.login_gone and a.routable()
-                    and now >= getattr(a, "walled_until", 0.0)):
+            if not (a.ready and a.login_gone and _acct_routable(a, fam)
+                    and not _acct_walled(a, fam, now)):
                 continue
             if a.org and a.org in live_orgs:
                 continue
@@ -8127,7 +8276,7 @@ class SessionManager:
             "target": best.name if best else None,
             "target_org": (best.org or "") if best else None,
             "target_pct": (best.usage or {}).get("pct") if best else None,
-            "requested_model": "fable" if SUB_REQUIRE_FABLE else "any",
+            "requested_model": _session_need(s) or ("fable" if SUB_REQUIRE_FABLE else "any"),
             "decision": decision, "reason": reason, "applied": bool(applied),
         }), flush=True)
 
@@ -8500,10 +8649,20 @@ class SessionManager:
             return
         now = time.time()
         with self.lock:
+            accts = list(self.accounts.values())
+            sessions = list(self.sessions.values())
+        # Pool verdicts depend on the session's model (a full Fable window
+        # walls Fable only), so they're computed per model family, once.
+        states = {}
+
+        def state(fam):
+            if fam in states:
+                return states[fam]
             drained, dead, hot, incapable, pcts = set(), set(), set(), set(), {}
-            for a in self.accounts.values():
-                pct = (a.usage or {}).get("pct", 0)
-                walled = now < getattr(a, "walled_until", 0.0)
+            for a in accts:
+                pct = _acct_pct(a, fam)
+                pct = 0 if pct is None else pct
+                walled = _acct_walled(a, fam, now)
                 pcts[a.name] = pct
                 if a.broken or walled or pct >= SUB_EXHAUSTED:
                     drained.add(a.name)
@@ -8511,20 +8670,19 @@ class SessionManager:
                     dead.add(a.name)             # an in-flight turn CANNOT finish here
                 if a.broken or walled or pct >= SUB_HOT:
                     hot.add(a.name)              # heating toward the wall — stop feeding it
-                if not a.routable():
+                if not _acct_routable(a, fam):
                     incapable.add(a.name)        # plan can't do fable — wrong pool at 0%
-            sessions = list(self.sessions.values())
-        best = self.accounts.get(self._best_account() or "")
-        blind = False
-        if not best or best.name in drained:
-            # Every measured pool is dead. A blind healthy login may still
-            # rescue the sessions stuck on drained plans — that's all it is
-            # used for below; optional moves (evacuation, rebalance) never
-            # target an unmeasured pool.
-            best = self._blind_alternative()
-            if not best:
-                return
-            blind = True
+            best = self.accounts.get(self._best_account(fam) or "")
+            blind = False
+            if not best or best.name in drained:
+                # Every measured pool is dead. A blind healthy login may still
+                # rescue the sessions stuck on drained plans — that's all it is
+                # used for below; optional moves (evacuation, rebalance) never
+                # target an unmeasured pool.
+                best = self._blind_alternative(fam=fam)
+                blind = True
+            states[fam] = (drained, dead, hot, incapable, pcts, best, blind)
+            return states[fam]
         cap_moved = cap_left = 0                 # capability evacuation, this sweep
         moved = deferred = 0                     # shared per-sweep handoff budget
 
@@ -8541,12 +8699,15 @@ class SessionManager:
         # Rescues before optional moves: a session on a drained plan cannot run
         # a turn at all, so it should win the budget over a rebalance that is
         # only an optimisation.
-        sessions.sort(key=lambda s: 0 if s.account in drained else 1)
+        sessions.sort(key=lambda s: 0 if s.account in state(_session_need(s))[0] else 1)
         for s in sessions:
             if s.ceremony:
                 continue                         # deliberate sign-in — hands off
             if not s.eng.routes_accounts:
                 continue                         # engine outside the router
+            drained, dead, hot, incapable, pcts, best, blind = state(_session_need(s))
+            if not best:
+                continue
             if not (s.alive and s.account != best.name
                     and now - s.last_handoff >= HANDOFF_COOLDOWN):
                 continue
@@ -8616,20 +8777,20 @@ class SessionManager:
                 self._handoff(s, best, f"pool {pcts.get(s.account, 0):.0f}% hot "
                                        "— evacuating before the limit wall")
                 continue
-            why = self._rebalance_win(s.account, best)
+            why = self._rebalance_win(s.account, best, _session_need(s))
             if why:
                 if not take_slot():
                     deferred += 1
                     continue
                 self._handoff(s, best, why)
         if deferred:
-            print(f"[accounts] handoff budget: moved {moved} to {best.name}, "
+            print(f"[accounts] handoff budget: moved {moved}, "
                   f"{deferred} deferred to a later sweep (batch cap "
                   f"{SUB_HANDOFF_BATCH}) — spreading the context re-ingests",
                   flush=True)
         if cap_left:
-            print(f"[accounts] fable evacuation: moved {cap_moved} to "
-                  f"{best.name}, {cap_left} still queued (batch cap "
+            print(f"[accounts] fable evacuation: moved {cap_moved}, "
+                  f"{cap_left} still queued (batch cap "
                   f"{SUB_CAP_EVAC_BATCH}) — the rest follow next sweep",
                   flush=True)
 
@@ -8661,7 +8822,7 @@ class SessionManager:
                 fresh.send_message("continue")
         threading.Thread(target=go, daemon=True).start()
 
-    def _rebalance_win(self, name, best):
+    def _rebalance_win(self, name, best, fam=None):
         """Reason string when an idle session on healthy pool `name` should
         move to `best` anyway: best's weekly window resets ≥
         SUB_REBALANCE_MARGIN sooner (use-it-or-lose-it). None = stay put.
@@ -8677,7 +8838,7 @@ class SessionManager:
             return None
         if acct.org and best.org and acct.org == best.org:
             return None
-        cur_r, best_r = _weekly_reset(acct.usage), _weekly_reset(best.usage)
+        cur_r, best_r = _weekly_reset(acct.usage, fam), _weekly_reset(best.usage, fam)
         if cur_r is None or best_r is None \
                 or cur_r - best_r < SUB_REBALANCE_MARGIN:
             return None
@@ -8718,9 +8879,10 @@ class SessionManager:
         # `walled` = the POOL is out (limit hit) — every login in the org is.
         # A refused or expired LOGIN is dead alone: its org siblings are fine.
         walled = got == RATE_LIMITED
+        fam = _session_need(s)
         if got and got not in (AUTH_FAIL, RATE_LIMITED):
             pct, windows = got
-            walled = dead = pct >= 100
+            walled = dead = _usage_pct({"pct": pct, "windows": windows}, fam) >= 100
             if acct:
                 with self.lock:
                     now2 = time.time()
@@ -8732,7 +8894,7 @@ class SessionManager:
             # poll snapshot that flagged this plan (only if it's fresh).
             u = acct.usage or {}
             fresh_poll = now - (u.get("checkedAt") or 0) < 600
-            walled = bool(fresh_poll and u.get("pct", 0) >= 100)
+            walled = bool(fresh_poll and (_acct_pct(acct, fam) or 0) >= 100)
             dead = acct.broken or walled
         if not dead:
             return
@@ -8749,14 +8911,14 @@ class SessionManager:
             with self.lock:
                 acct.broken = True               # out of routing until its blob changes
                 acct.refused_sig = sig           # (same mark maybe_handoff leaves)
-        best = self.accounts.get(self._best_account() or "")
+        best = self.accounts.get(self._best_account(fam) or "")
         if (not best or best.name == s.account
                 or (acct and acct.org and best.org and acct.org == best.org
                     and not acct.broken)      # a dead LOGIN moves to its sibling
-                or (best.usage or {}).get("pct", 100.0) >= SUB_EXHAUSTED):
+                or _pct_or_full(best, fam) >= SUB_EXHAUSTED):
             alt = self._blind_alternative(
                 exclude_org=None if (acct and acct.broken) else (acct.org if acct else None),
-                exclude_name=s.account)
+                exclude_name=s.account, fam=fam)
             if not alt:
                 self._stay_put_log(s, best, "prompt bounced off a dead plan")
                 self.broadcast_accounts()
@@ -8835,9 +8997,10 @@ class SessionManager:
             self._retire_login(acct, "login expired — the client wiped its "
                                      "credential blob (confirmed by the "
                                      "session's own bounce)")
-        best = self.accounts.get(self._best_account() or "")
+        fam = _session_need(s)
+        best = self.accounts.get(self._best_account(fam) or "")
         if (not best or best.name == s.account or best.broken
-                or (best.usage or {}).get("pct", 100.0) >= SUB_EXHAUSTED):
+                or _pct_or_full(best, fam) >= SUB_EXHAUSTED):
             self._stay_put_log(s, best, "login expired")
             self.broadcast_accounts()
             return
@@ -8919,11 +9082,15 @@ class SessionManager:
         # endpoint mute OR 429 → believe the banner (the PTY text is the
         # independent evidence a bare poller 429 lacks)
         walled = got is None or got in (AUTH_FAIL, RATE_LIMITED)
+        # The credits dialog is a Fable wall: this session runs Fable now,
+        # whatever its transcript last said.
+        fam = "fable" if getattr(s, "_limit_modal", False) else _session_need(s)
         if got and got not in (AUTH_FAIL, RATE_LIMITED):
             pct, windows = got
             # The credits dialog ("You've reached your Fable limit") is the
             # CLI's own verdict and the endpoint can't see it — trust it.
-            walled = pct >= SUB_HOT or bool(getattr(s, "_limit_modal", False))
+            walled = (_usage_pct({"pct": pct, "windows": windows}, fam) >= SUB_HOT
+                      or bool(getattr(s, "_limit_modal", False)))
             if acct:
                 with self.lock:
                     now2 = time.time()
@@ -8938,12 +9105,12 @@ class SessionManager:
         # Persist the CLI's stronger verdict before selection so this rescue
         # AND brand-new sessions cannot route straight back to the same pool.
         self._mark_pool_walled(acct, getattr(s, "_limit_kind", "session"))
-        best = self.accounts.get(self._best_account() or "")
+        best = self.accounts.get(self._best_account(fam) or "")
         if (not best or best.name == s.account
                 or (acct and acct.org and best.org and acct.org == best.org)
-                or (best.usage or {}).get("pct", 100.0) >= SUB_EXHAUSTED):
+                or _pct_or_full(best, fam) >= SUB_EXHAUSTED):
             alt = self._blind_alternative(exclude_org=acct.org if acct else None,
-                                          exclude_name=s.account)
+                                          exclude_name=s.account, fam=fam)
             if not alt:
                 self._stay_put_log(s, best, "limit banner confirmed")
                 self.broadcast_accounts()
@@ -9071,11 +9238,13 @@ class SessionManager:
         got = None if backed_off else _fetch_usage(
             cfg, acct.tok if acct else None, allow_refresh=False)
         drained = hot = got == AUTH_FAIL
-        pct = 100.0
+        pct = mine = 100.0
+        fam = _session_need(s)
         if got and got not in (AUTH_FAIL, RATE_LIMITED):
             pct, windows = got
-            drained = pct >= SUB_EXHAUSTED
-            hot = pct >= SUB_HOT
+            mine = _usage_pct({"pct": pct, "windows": windows}, fam)
+            drained = mine >= SUB_EXHAUSTED
+            hot = mine >= SUB_HOT
             if acct:
                 with self.lock:
                     now2 = time.time()
@@ -9084,8 +9253,8 @@ class SessionManager:
         elif (backed_off or got == RATE_LIMITED) and acct:
             u = acct.usage or {}
             if time.time() - (u.get("checkedAt") or 0) < 3 * USAGE_TTL:
-                pct = u.get("pct", 100.0)
-                drained, hot = pct >= SUB_EXHAUSTED, pct >= SUB_HOT
+                mine = _pct_or_full(acct, fam)
+                drained, hot = mine >= SUB_EXHAUSTED, mine >= SUB_HOT
         elif acct and drained:
             sig = _cred_sig(acct.config_dir)
             with self.lock:
@@ -9095,18 +9264,18 @@ class SessionManager:
             drained = hot = True                 # the store's verdict outranks a cached-token 200
         if not hot:
             return
-        best = self.accounts.get(self._best_account() or "")
+        best = self.accounts.get(self._best_account(fam) or "")
         bar = SUB_EXHAUSTED if drained else SUB_HOT
         if (not best or best.name == s.account
                 or (acct and acct.org and best.org and acct.org == best.org
                     and not acct.broken)      # a dead LOGIN moves to its sibling
-                or (best.usage or {}).get("pct", 100.0) >= bar):
+                or _pct_or_full(best, fam) >= bar):
             # A DRAINED plan can't run the next turn at all — bet on an
             # unmeasured healthy login rather than park here. Merely hot
             # stays put (a hot-move is optional; blind is for rescues).
             alt = self._blind_alternative(
                 exclude_org=None if (acct and acct.broken) else (acct.org if acct else None),
-                exclude_name=s.account) if drained else None
+                exclude_name=s.account, fam=fam) if drained else None
             if not alt:
                 self.broadcast_accounts()
                 return                           # nowhere better to go — stay put
@@ -9116,7 +9285,7 @@ class SessionManager:
         if not drained and (s.bg or s.eng.bg_probe(s)):
             return                               # hot-move is optional; don't kill live background work
         why = ("plan drained; resuming under the fresh one" if drained else
-               f"pool {pct:.0f}% hot — moving before the limit wall")
+               f"pool {mine:.0f}% hot — moving before the limit wall")
         self._handoff(s, best, why)
 
     def _handoff(self, s, target, why="plan drained; resuming under the fresh one",
@@ -9191,25 +9360,27 @@ class SessionManager:
         loyalty to a dead account). Only ever affects NEW spawns."""
         if not SUB_AUTOSWITCH:
             return
+        fam = _session_need()
         with self.lock:
             cur = self.accounts.get(self.active_account)
             ready = [a for a in self.accounts.values()
                      if a.ready and not a.broken
-                     and time.time() >= getattr(a, "walled_until", 0.0)
+                     and not _acct_walled(a, fam)
                      and (a.usage or {}).get("pct") is not None]
         if not cur or not ready:
             return
-        cur_pct = (cur.usage or {}).get("pct")
-        cur_walled = time.time() < getattr(cur, "walled_until", 0.0)
+        cur_pct = _acct_pct(cur, fam)
+        cur_walled = _acct_walled(cur, fam)
         if cur_pct is None and not cur_walled:
             return
         cur_pct = 100.0 if cur_pct is None else cur_pct
-        best = min(self._routable_first(ready), key=self._route_key)
+        best = min(self._routable_first(ready, fam),
+                   key=lambda a: self._route_key(a, fam))
         if best.name == cur.name:
             return
         H, N, R = self.KEY_HOT, self.KEY_NORESET, self.KEY_RESET
-        cur_k, best_k = self._route_key(cur), self._route_key(best)
-        gain = cur_pct - best.usage["pct"]
+        cur_k, best_k = self._route_key(cur, fam), self._route_key(best, fam)
+        gain = cur_pct - _pct_or_full(best, fam)
         # A capability win bypasses the debounce exactly like an exhausted
         # pool does: leaving the active account parked on a plan that can't run
         # the fleet's model is not a marginal headroom call, and there is no
@@ -9830,8 +10001,9 @@ class SessionManager:
         # data qualifies. The resolved config dir is recorded on the session
         # so --resume always finds it.
         name = account
+        fam = _session_need()                       # the model a fresh claude starts on
         if not name:
-            name = (self._best_account() if SUB_AUTOSWITCH else None) \
+            name = (self._best_account(fam) if SUB_AUTOSWITCH else None) \
                    or self.active_account
         acct = self.accounts.get(name)
         # `_best_account` needs a usage reading. If every measured pool is
@@ -9846,9 +10018,9 @@ class SessionManager:
             now0 = time.time()
             fresh_hot = (u.get("pct") is not None
                          and now0 - (u.get("checkedAt") or 0) < 3 * USAGE_TTL
-                         and u["pct"] >= SUB_HOT)
-            if now0 < getattr(acct, "walled_until", 0.0) or fresh_hot:
-                alt = self._blind_alternative(exclude_name=acct.name)
+                         and _acct_pct(acct, fam) >= SUB_HOT)
+            if _acct_walled(acct, fam, now0) or fresh_hot:
+                alt = self._blind_alternative(exclude_name=acct.name, fam=fam)
                 if alt:
                     self._blind_log(None, alt, "new session")
                     acct, name = alt, alt.name
@@ -9884,9 +10056,9 @@ class SessionManager:
                 alts = sorted(
                     [x for x in self.accounts.values()
                      if x.ready and not x.broken and x.name != name
-                     and time.time() >= getattr(x, "walled_until", 0.0)],
-                    key=lambda x: (not x.routable(),          # capability first…
-                                   (x.usage or {}).get("pct", 100.0)))
+                     and not _acct_walled(x, fam)],
+                    key=lambda x: (not _acct_routable(x, fam),       # capability first…
+                                   _pct_or_full(x, fam)))
             name, acct = "default", None         # last resort: plain ~/.claude
             for alt in alts:
                 st = _creds_state(alt.config_dir)

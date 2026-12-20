@@ -87,8 +87,8 @@ def manager(*accounts, best=None):
         accounts={a.name: a for a in accounts}, sessions={},
         lock=threading.RLock(), moved=[], redelivered=[], stayed=[],
         broadcasts=0)
-    m._best_account = lambda: best
-    m._prompt_pool = lambda: m.accounts.get(best)
+    m._best_account = lambda *a: best
+    m._prompt_pool = lambda *a: m.accounts.get(best)
     m.broadcast_accounts = lambda: setattr(m, "broadcasts", m.broadcasts + 1)
     m._stay_put_log = lambda s, b, what: m.stayed.append(what)
     m._handoff = lambda s, target, why="", fresh_if_empty=False: \

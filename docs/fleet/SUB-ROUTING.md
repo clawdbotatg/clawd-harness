@@ -96,7 +96,14 @@ never interrupted.
   `{type:"accountUse", name}` or the panel's `use` button.
 - **Model-capability gate** (`SUB_REQUIRE_FABLE=1` default, 2026-08-09): a pool
   whose plan **can't do fable** is skipped by every routing decision no matter
-  how much headroom it has. See the section below.
+  how much headroom it has. See the section below. Since 2026-12-20 it gates
+  **Fable sessions only**.
+- **Per-model windows** (2026-12-20): pct, the weekly reset, and CLI walls are
+  read for the session's model (`_session_need`: transcript model, else the
+  CLI default from `~/.claude/settings.json` / `SUB_SPAWN_MODEL`). An Opus
+  session ignores `7d fable`; unknown model = every window (the old rule).
+  Helpers: `_usage_pct`, `_acct_pct`, `_acct_walled`, `_acct_routable`;
+  `test_model_routing.py`.
 - Wire contract: the `accounts` frame + controls in `docs/WS-PROTOCOL.md`.
 
 ## Token accounts (2026-10-06)

@@ -224,7 +224,7 @@ codex_meta = server.codex_usage_meta
 server.codex_usage_meta = lambda: None
 try:
     m = types.SimpleNamespace(lock=threading.RLock(), active_account="a", last_switch_at=5.0,
-                              _best_account=lambda: "a", _ordered_accounts=lambda: [])
+                              _best_account=lambda *a: "a", _ordered_accounts=lambda: [])
     fr = server.SessionManager.accounts_meta(m)
 finally:
     server.codex_usage_meta = codex_meta

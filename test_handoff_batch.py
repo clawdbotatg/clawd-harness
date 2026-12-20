@@ -70,7 +70,7 @@ class FakeMgr:
         self.sessions = {s.cid: s for s in sessions}
         self._best = best
         self.moves = []                       # (cid, dest) in order
-    def _best_account(self):
+    def _best_account(self, fam=None):
         return self._best
     def _handoff(self, s, best, why=None):
         self.moves.append((s.cid, best.name))
@@ -138,7 +138,7 @@ fresh   = FakeAccount("ef",   pct=1.0)
 sess = ([FakeSession(f"reb{i}", "sub4") for i in range(3)] +
         [FakeSession(f"resc{i}", "slop") for i in range(2)])
 m = FakeMgr([drained, healthy, fresh], sess, best="ef")
-m._rebalance_win = lambda name, best: "reset sooner"   # every healthy one wants to move
+m._rebalance_win = lambda name, best, fam=None: "reset sooner"   # every healthy one wants to move
 m.sweep()
 moved = {c for c, _ in m.moves}
 check("both drained-plan sessions moved first",

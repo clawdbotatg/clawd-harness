@@ -6170,8 +6170,8 @@ function renderAccountsPanel(container, info, mid) {
         (x.walledUntil || 0) > (best.walledUntil || 0) ? x : best, a);
       const wh = document.createElement('div'); wh.className = 'ahint2';
       wh.style.color = 'var(--err)';
-      wh.textContent = `⚠ Claude confirmed this ${wall.wallKind || 'usage'} limit — `
-                     + `excluded from routing for ${fmtUntil(new Date(wall.walledUntil * 1000).toISOString())}`;
+      wh.textContent = `⚠ Claude confirmed this ${wall.wallModel ? wall.wallModel + ' ' : ''}${wall.wallKind || 'usage'} limit — `
+                     + `excluded from ${wall.wallModel ? wall.wallModel + ' ' : ''}routing for ${fmtUntil(new Date(wall.walledUntil * 1000).toISOString())}`;
       card.appendChild(wh);
     }
 

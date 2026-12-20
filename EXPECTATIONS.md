@@ -81,6 +81,18 @@ subscription has Fable left.** If you do, it's a bug — bring the log line.
 Money guard that needs no code: turn usage credits off for the org at
 claude.ai → Settings → Usage; then "continue" cannot bill.
 
+**A full Fable window walls Fable only.** *(Added 2026-12-20. Austin: "I'm
+using Opus 5.5 … give me the subscription that allows Opus 5.5 and resets the
+soonest.")* Every window above is read **for the session's model**: an Opus
+session counts `5h` and `7d` but not `7d fable`; a Fable session (or one whose
+model is unknown) counts them all. The model is the session's transcript model,
+or for a new session the CLI default (`model` in `~/.claude/settings.json`,
+override `SUB_SPAWN_MODEL`). So with three pools out of Fable but with Opus
+room, an Opus session goes to the one that resets soonest, not to the one pool
+with Fable left. The Fable gate below applies only to Fable sessions, and a
+CLI wall caused by the Fable window alone (`wallModel:"fable"`) leaves the
+pool open for Opus.
+
 **Eligibility has a prerequisite: the pool's plan must be able to do the
 work.** *(Added 2026-08-09, after the slop@buidlguidl.com org changed to an
 Opus-only plan and the router — which reads nothing but percentages — kept

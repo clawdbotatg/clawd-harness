@@ -412,6 +412,8 @@ item = { "id":"8 hex", "text":"≤300 cp", "done":bool, "created":float, "doneAt
   when inactive). The router excludes every login sharing that organization
   until the matching 5h/session or weekly reset even if the undocumented usage
   endpoint still reports a low percentage. `wallKind` names that reset class.
+  `wallModel` = `"fable"` when only that model's window was full (the pool
+  still takes other models' sessions), `""` = the whole pool.
 - `fable` = does this plan carry Fable? `true`/`false` from the usage payload's
   scoped weekly window, **`null` = not known yet** (never had a good reading) —
   consumers must treat `null` as "yes", never as "no". `routable:false` = the
