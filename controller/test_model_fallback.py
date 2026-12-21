@@ -20,7 +20,7 @@ config.MEMORY_DIR = os.path.join(_TMP, "memory")
 config.PROMPT_PATH = os.path.join(_TMP, "prompt.txt")
 config.MODEL_PATH = os.path.join(_TMP, "model.txt")
 config.FALLBACK_PATH = os.path.join(_TMP, "fallback.json")
-config.FALLBACK_MODEL = "claude-opus-5-5"
+config.FALLBACK_MODEL = "claude-opus-5-6"
 config.FALLBACK_RETRY_S = 1800
 
 from . import agent as agent_mod, limits  # noqa: E402
@@ -89,12 +89,12 @@ def main():
             seen = []
             out = b.chat_stream("what is running?", lambda k, t: seen.append((k, t)))
             assert eng.calls == [(PRIMARY, "what is running?"),
-                                 ("claude-opus-5-5", "what is running?")], eng.calls
-            assert out["reply"].startswith("answer from claude-opus-5-5"), out
+                                 ("claude-opus-5-6", "what is running?")], eng.calls
+            assert out["reply"].startswith("answer from claude-opus-5-6"), out
             assert "hit your" not in out["reply"], out
             note = out["reply"].splitlines()[-1]
-            assert "Opus 5.5" in note and "Fable 5.2" in note and "21:00 UTC" in note, note
-            assert ("final", "answer from claude-opus-5-5") in seen, seen
+            assert "Opus 5.6" in note and "Fable 5.2" in note and "21:00 UTC" in note, note
+            assert ("final", "answer from claude-opus-5-6") in seen, seen
             assert ("text", note) in seen, seen
             assert not any("hit your" in t for _k, t in seen), seen
 
@@ -103,8 +103,8 @@ def main():
         b = _brain(eng)
         b.chat("one")
         out = b.chat("two")                       # same thread: no wasted primary try
-        assert eng.calls[2:] == [("claude-opus-5-5", "two")], eng.calls
-        assert "Opus 5.5" in out["reply"], out
+        assert eng.calls[2:] == [("claude-opus-5-6", "two")], eng.calls
+        assert "Opus 5.6" in out["reply"], out
         # reset time passes, Fable has headroom again
         b.fallback["until"] = 1
         eng.walled.clear()
@@ -129,12 +129,12 @@ def main():
         b.chat("one")
         b2 = AgentBrain(StubGuard(), trust="private", model=PRIMARY)
         assert b2.fallback and b2.fallback["label"] == "21:00 UTC", b2.fallback
-        b2.set_model("claude-sonnet-5-5")         # a deliberate pick clears it
+        b2.set_model("claude-sonnet-5-6")         # a deliberate pick clears it
         assert b2.fallback is None
         b2.set_model("")                          # drop the persisted override
 
     def both_walled_is_a_clean_line():
-        eng = Engine(walled={PRIMARY, "claude-opus-5-5"})
+        eng = Engine(walled={PRIMARY, "claude-opus-5-6"})
         seen = []
         out = _brain(eng).chat_stream("hi", lambda k, t: seen.append((k, t)))
         assert len(eng.calls) == 2, eng.calls
@@ -156,8 +156,8 @@ def main():
         eng = Engine(walled={PRIMARY}, wall="Fable requires usage credits. Run /usage-credits.")
         out = _brain(eng).chat("hi")
         note = out["reply"].splitlines()[-1]
-        assert out["reply"].startswith("answer from claude-opus-5-5"), out
-        assert "Opus 5.5" in note and "30 min" in note, note
+        assert out["reply"].startswith("answer from claude-opus-5-6"), out
+        assert "Opus 5.6" in note and "30 min" in note, note
 
     def a_quoted_wall_is_not_a_wall():
         long = "Session c3 on heart shows: " + WALL
@@ -178,7 +178,7 @@ def main():
         assert w["model"] == "" and w["label"] == "09:30 UTC", w
         w = limits.parse_wall("You’ve reached your Fable limit · resets Nov 20, 3pm (UTC)", now)
         assert w["label"] == "Nov 20 15:00 UTC", w
-        assert limits.model_label("claude-opus-5-5") == "Opus 5.5"
+        assert limits.model_label("claude-opus-5-6") == "Opus 5.6"
         assert limits.model_label("claude-haiku-4-5-20251001") == "Haiku 4.5"
 
     check("normal turn: 1 engine call, reply verbatim", normal_turn_untouched)

@@ -52,7 +52,7 @@ AGENT_MODEL = cfg("CONTROLLER_MODEL", "")
 # (agent.py + limits.py). "none" turns the fallback off. The PM goes back to
 # the primary once the wall's reset time passes; a wall with no readable reset
 # time is retried after FALLBACK_RETRY_S.
-FALLBACK_MODEL = cfg("CONTROLLER_FALLBACK_MODEL", "claude-opus-5-5")
+FALLBACK_MODEL = cfg("CONTROLLER_FALLBACK_MODEL", "claude-opus-5-6")
 if FALLBACK_MODEL.lower() == "none":
     FALLBACK_MODEL = ""
 FALLBACK_RETRY_S = float(cfg("CONTROLLER_FALLBACK_RETRY_S", "1800") or 1800)

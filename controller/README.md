@@ -218,7 +218,7 @@ force-closed. Completion sets the task to `review` and pushes the report.
 | `CONTROLLER_HARNESS_TOKEN` | `.clawd-harness.token` | WS token |
 | `CONTROLLER_HARNESS_HTTP` | (derived from WS url) | UI origin for deep links |
 | `CONTROLLER_MODEL` | (Claude Code default) | pin the PM's `claude --model` (the debug page's **Config** tab overrides this live; override persists in `.clawd-controller.model.txt`) |
-| `CONTROLLER_FALLBACK_MODEL` | `claude-opus-5-5` | when a PM turn hits a usage-limit wall on the model above, the same message is re-run on this one and the reply says so in one line; the PM returns to the main model after the wall's reset time (or on a fresh thread). `none` = off |
+| `CONTROLLER_FALLBACK_MODEL` | `claude-opus-5-6` | when a PM turn hits a usage-limit wall on the model above, the same message is re-run on this one and the reply says so in one line; the PM returns to the main model after the wall's reset time (or on a fresh thread). `none` = off |
 | `CONTROLLER_FALLBACK_RETRY_S` | `1800` | how long to stay on the fallback when the wall gives no reset time |
 | `CONTROLLER_AUTONOMY` | `confirm` | write gate |
 | `CONTROLLER_CHAT_PORT` | `8799` | chat UI port |

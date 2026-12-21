@@ -44,7 +44,7 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
         return f"claude · {m}" if m else "claude (subscription)"
 
     # Choices offered on the debug page's Config tab (a custom id is also accepted).
-    KNOWN_MODELS = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5",
+    KNOWN_MODELS = ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6",
                     "claude-haiku-5-5"]
 
     class Handler(BaseHTTPRequestHandler):

@@ -102,7 +102,7 @@ def _parse_reset(text, now=None):
 
 
 def model_label(model_id):
-    """claude-opus-5-5 → 'Opus 5.5'; unknown shapes come back unchanged."""
+    """claude-opus-5-6 → 'Opus 5.6'; unknown shapes come back unchanged."""
     s = re.sub(r"-\d{8}$", "", (model_id or "").strip())
     s = re.sub(r"^claude-", "", s)
     parts = s.split("-")
