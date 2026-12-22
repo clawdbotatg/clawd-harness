@@ -444,8 +444,8 @@ step 8**.
 ## 🎙 Voice notes: one button → a session in the right project (2026-12-22)
 
 The phone's Action Button records (clawd-dictate `ios/Harness/Voice`), then
-uploads to the relay: `POST /voice/note?id=<uuid>` (audio, or `text/plain`),
-`GET /voice/note?id=`, `GET /voice/notes`, `POST /voice/act`
+uploads to the relay: `POST /notes/add?id=<uuid>` (audio, or `text/plain`),
+`GET /notes/one?id=`, `GET /notes`, `POST /notes/act`
 `{id, action: pick|drop|retry|seen, key}`. Bearer token from
 `fleet/.clawd-fleet.voice.token` (no file = no route); it opens nothing else.
 

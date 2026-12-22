@@ -6,7 +6,7 @@ or a general question ("capital of Arkansas?" → a quick answer straight back t
 the phone, plus a session in the questions project that double-checks it).
 
 The phone (clawd-dictate/ios, the ClawdHarness app's Action Button intent) uploads
-a recording to the relay's `/voice/note`; the relay hands it to this module. One
+a recording to the relay's `/notes/add`; the relay hands it to this module. One
 note goes: saved → transcribed (Deepgram, biased with the shared word list and
 every project name) → routed (one small `claude -p` call, no tools) → a NEW
 session with the text. When the router isn't sure, the note stops at `ask` with

@@ -284,8 +284,8 @@ TODO_BRIDGE_FILE = Path(os.environ.get("FLEET_TODO_BRIDGE_FILE") or (HERE / ".cl
 # and answer "which project?" — nothing else on the relay. Provisioned by hand
 # (it also goes into the app build), so no file = no route.
 VOICE_TOKEN_FILE = Path(os.environ.get("FLEET_VOICE_TOKEN_FILE") or (HERE / ".clawd-fleet.voice.token"))
-VOICE_ROUTES = {("POST", "/voice/note"): "/api/notes/add", ("GET", "/voice/note"): "/api/notes/one",
-                ("GET", "/voice/notes"): "/api/notes", ("POST", "/voice/act"): "/api/notes/act"}
+# (Not /voice/*: nginx on the box sends that prefix to the phone-call service.)
+VOICE_ROUTES = {("POST", "/notes/add"), ("GET", "/notes/one"), ("GET", "/notes"), ("POST", "/notes/act")}
 
 
 def _voice_token():
@@ -1698,12 +1698,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._to_controller(method, sub, 300)
 
     def _voice(self, method, path):
-        """🎙 /voice/* → the controller's voice notes (controller/voicenotes.py).
+        """🎙 /notes* → the controller's voice notes (controller/voicenotes.py).
         Bearer token, never in the URL."""
         tok = _voice_token()
         auth = self.headers.get("Authorization", "")
-        sub = VOICE_ROUTES.get((method, path))
-        if not tok or not sub:
+        if not tok or (method, path) not in VOICE_ROUTES:
             self._refuse_body()
             return self._send_json({"error": "not found"}, 404)
         if not _token_ok(auth, "Bearer " + tok):
@@ -1713,7 +1712,7 @@ class Handler(BaseHTTPRequestHandler):
             self._refuse_body()
             return self._send_json({"error": "slow down"}, 429)
         query = self.path.partition("?")[2]
-        return self._to_controller(method, sub + ("?" + query if query else ""), 60)
+        return self._to_controller(method, "/api" + path + ("?" + query if query else ""), 60)
 
     def _to_controller(self, method, sub, timeout):
         import urllib.error
@@ -1901,7 +1900,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._docs_request("GET", path, q)
         if path == "/stt/words":
             return self._stt_words("GET", q)
-        if path.startswith("/voice/"):
+        if path == "/notes" or path.startswith("/notes/"):
             return self._voice("GET", path)
         if path == "/todo/bridge":
             return self._todo_bridge("GET", q)
@@ -1987,7 +1986,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._docs_request("POST", path, q)
         if path == "/stt/words":
             return self._stt_words("POST", q)
-        if path.startswith("/voice/"):
+        if path == "/notes" or path.startswith("/notes/"):
             return self._voice("POST", path)
         if path == "/todo/agent":
             return self._todo_agent(q)

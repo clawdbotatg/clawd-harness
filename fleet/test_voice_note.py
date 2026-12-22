@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""🎙 /voice/* on the relay: the phone app's own bearer token reaches the controller's
+"""🎙 /notes* on the relay: the phone app's own bearer token reaches the controller's
 voice notes and nothing else. No token file → no route."""
 import json, subprocess, sys, tempfile, threading, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -58,14 +58,14 @@ def check(name, got, want):
 
 try:
     testenv.wait_up(proc, PORT)
-    check("no token file → 404", http("GET", "/voice/notes", tok=""), 404)
+    check("no token file → 404", http("GET", "/notes", tok=""), 404)
     TOK.write_text("voice-test\n")
-    check("no credential → 403", http("POST", "/voice/note?id=a", b"x"), 403)
-    check("wrong credential → 403", http("GET", "/voice/notes", tok="nope"), 403)
+    check("no credential → 403", http("POST", "/notes/add?id=a", b"x"), 403)
+    check("wrong credential → 403", http("GET", "/notes", tok="nope"), 403)
     check("refusals never reach the controller", seen, [])
-    check("upload goes through", http("POST", "/voice/note?id=abc", b"\xff\xf1aud", "voice-test"), 202)
+    check("upload goes through", http("POST", "/notes/add?id=abc", b"\xff\xf1aud", "voice-test"), 202)
     check("…with its bytes, type and id", seen[-1], ("POST", "/api/notes/add?id=abc", "audio/aac", b"\xff\xf1aud"))
-    check("other controller paths are not reachable", http("POST", "/voice/chat", b"{}", "voice-test"), 404)
+    check("other controller paths are not reachable", http("POST", "/notes/try", b"{}", "voice-test"), 404)
     check("the token opens nothing else", http("GET", "/pm/api/state", tok="voice-test"), 401)
 finally:
     proc.terminate()
