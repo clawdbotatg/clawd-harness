@@ -25,7 +25,7 @@ sessions). Nothing spawns, no registry is touched.
     python3 test_handoff_batch.py
 """
 import sys
-import types
+import time
 
 import server
 
@@ -49,6 +49,9 @@ class FakeSession:
         self.eng = FakeEng()
         self.hook_count = self.hooks_at_prompt = 0   # nothing eaten → no redelivery
         self.last_prompt = ""
+        self.talked = True
+    def _has_conversation(self):
+        return self.talked
 
 
 class FakeAccount:
@@ -72,7 +75,7 @@ class FakeMgr:
         self.moves = []                       # (cid, dest) in order
     def _best_account(self, fam=None):
         return self._best
-    def _handoff(self, s, best, why=None):
+    def _handoff(self, s, best, why=None, fresh_if_empty=False):
         self.moves.append((s.cid, best.name))
         s.account = best.name                 # what a real handoff ends up doing
         s.last_handoff = 0.0                  # cooldown anchored at epoch = eligible
@@ -143,6 +146,27 @@ m.sweep()
 moved = {c for c, _ in m.moves}
 check("both drained-plan sessions moved first",
       moved == {"resc0", "resc1"}, f"moved {sorted(moved)}")
+
+# ── 5. empty tabs don't eat the budget ─────────────────────────────────
+print("\nunused tabs on a drained pool don't block the ones behind them")
+m = build(4)
+for cid in ("cid00", "cid01"):
+    m.sessions[cid].talked = False           # _handoff would decline these
+m.sweep()
+check("the two real sessions move in the first sweep",
+      {c for c, _ in m.moves} == {"cid02", "cid03"}, f"{m.moves}")
+
+# ── 6. a deferred stuck session keeps its 'continue' ───────────────────
+print("\na turn the wall cut is still continued when its move waits a sweep")
+m = build(3)
+healed = []
+m._finish_rescue = lambda s, bounced, cut: healed.append((s.cid, cut))
+for s in m.sessions.values():
+    s.busy, s.hook_count = True, 3           # mid-turn, then hook-silent
+m.sweep()
+m.sweep()
+check("all three are continued, the deferred one included",
+      sorted(healed) == [("cid00", True), ("cid01", True), ("cid02", True)], f"{healed}")
 
 print()
 if FAILED:

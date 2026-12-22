@@ -79,11 +79,13 @@ OLD_BANNER = b"\x1b[1mYou've hit your session limit \xc2\xb7 resets 3pm\x1b[0m"
 def fake_session(ceremony=False):
     """A stand-in with only what _scan_for_limit touches. `rescued` collects
     rescue_limit_wall invocations (fired on a thread, so poll to read it)."""
-    rescued = []
+    rescued, walls = [], []
     s = types.SimpleNamespace(
         cid="deadbeef-cafe", account="sub3", ceremony=ceremony,
-        _limit_raw=b"", _limit_seen_at=0.0, _limit_armed=True, rescued=rescued,
-        manager=types.SimpleNamespace(rescue_limit_wall=rescued.append),
+        _limit_raw=b"", _limit_seen_at=0.0, _limit_armed=True, rescued=rescued, walls=walls,
+        manager=types.SimpleNamespace(
+            rescue_limit_wall=lambda s, prompt=None, wall=None: (
+                rescued.append(s), walls.append(wall))),
     )
     return s
 
@@ -159,7 +161,7 @@ def main():
     feed(s5, b"you've hit your org's monthly spend limit \xc2\xb7 your fable limit resets 3am")
     check("a plain spend-limit banner fires the rescue", wait_rescued(s5))
     check("...but is NOT trusted past the usage gate (could be pasted/quoted text)",
-          not s5._limit_modal)
+          not s5.walls[0].modal)
 
     s6 = fake_session()
     s6.last_prompt = server._PTY_ANSI_RE.sub(b"", MODAL).decode("utf-8", "ignore")

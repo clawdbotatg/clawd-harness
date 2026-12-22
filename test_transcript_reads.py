@@ -193,8 +193,6 @@ mm._ordered_projects = lambda: [P(pid=x, meta=lambda t, b, w, last_touched=0, x=
 check("project counts in one pass are right",
       mm.projects_meta() == [("a", 3, 1, 1), ("b", 1, 0, 0), ("c", 0, 0, 0)],
       f"{mm.projects_meta()}")
-check("…and agree with session_counts",
-      [mm.session_counts(x) for x in "abc"] == [(3, 1, 1), (1, 0, 0), (0, 0, 0)])
 
 print()
 if FAILED:

@@ -96,6 +96,38 @@ check("…for opus too", server._acct_walled(hot, "opus"))
 m._mark_pool_walled(slop, "session")
 check("re-walling keeps the fable-only scope", slop.wall_model == "fable")
 
+print("a wall the endpoint can't see yet (51% overall, fable 6%)")
+lag = acct("lag", "LAG", 51, 6, 5 * 86400)
+m.accounts["lag"] = lag
+dialog = server._limit_wall("you'vereachedyourfable5limit.switchmodels?", True, "session")
+check("the dialog names fable", dialog == (True, "weekly", "fable"), str(dialog))
+m._mark_pool_walled(lag, dialog.kind, dialog.model)
+check("fable is walled there, opus is not",
+      server._acct_walled(lag, "fable") and not server._acct_walled(lag, "opus"))
+spend = server._limit_wall("You've hit your org's monthly spend limit · your Fable limit resets 3am",
+                           True, "session")
+check("a spend cap names no model (whole pool)", spend.model == "", str(spend))
+check("an opus limit is an opus wall",
+      server._limit_wall("You've reached your Opus limit", True, "session").model == "opus")
+check("a plain session limit is neither",
+      server._limit_wall("You've hit your session limit", False, "session")
+      == (False, "session", ""))
+
+print("callers use the session's model")
+m.sessions = {}
+for n in ("login_cta", "_dead_pool_estimate", "_route_decision"):
+    setattr(m, n, getattr(server.SessionManager, n).__get__(m))
+for n in ("slop-buidlguidl", "hot", "lag"):
+    m.accounts.pop(n)
+out = acct("signedout", "OUT", 10, 10, 86400)
+out.broken, out.login_gone = True, "expired"
+m.accounts["signedout"] = out
+opus = types.SimpleNamespace(cid="c", account="clawd-buidlguidl", model="claude-opus-5-6",
+                             ceremony=False, eng=types.SimpleNamespace(routes_accounts=True))
+cta = m.login_cta(opus)
+check("no 'no headroom' nag for an opus session with room",
+      not cta or "no working login" not in cta["reason"], str(cta))
+
 print("session model")
 check("transcript model wins",
       server._session_need(types.SimpleNamespace(model="claude-opus-5-5")) == "opus")

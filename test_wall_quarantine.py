@@ -102,7 +102,7 @@ class Eng:
 
 s = types.SimpleNamespace(
     cid="incident-cid", account="ef", config_dir="/tmp/ef", alive=True,
-    ceremony=False, eng=Eng(), last_bounce_rescue=0.0, _limit_kind="session",
+    ceremony=False, eng=Eng(), last_bounce_rescue=0.0,
     busy=False, hook_count=0, hooks_at_prompt=0,
     last_prompt="deploy this to heart", transcript_path="")
 m.sessions[s.cid] = s
@@ -180,7 +180,7 @@ def parked(cid, hook_count, hooks_at_prompt, last_prompt):
         cid=cid, account="austinmax", alive=True, busy=False, bg=False,
         ceremony=False, last_handoff=0.0, last_active=0.0, eng=Eng2(),
         hook_count=hook_count, hooks_at_prompt=hooks_at_prompt,
-        last_prompt=last_prompt)
+        last_prompt=last_prompt, _has_conversation=lambda: True)
 
 
 eaten = parked("eaten", 5, 5, "write the handoff")   # no hook since the send

@@ -77,6 +77,11 @@ def main():
     armed = old.clone_for_respawn()
     assert armed.wrap_armed() and armed.wrap_turns_left == old.wrap_turns_left, \
         "the wrap arm did not survive the respawn clone"
+    old.check_arm("codex", "REVIEW-x.md")        # …and the 🔍 check arm
+    armed = old.clone_for_respawn()
+    assert (armed.check_armed_at, armed.check_after, armed.check_engine, armed.check_brief) == \
+        (old.check_armed_at, old.check_after, "codex", "REVIEW-x.md"), \
+        "the check arm did not survive the respawn clone"
 
     # Overrides apply — and don't bleed into anything else.
     c2 = old.clone_for_respawn(account="elsewhere", resuming=True)

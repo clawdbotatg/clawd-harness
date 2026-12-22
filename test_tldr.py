@@ -48,7 +48,6 @@ check("the conversation (big, has tools) is main", server.tee_call_kind(conv) ==
 check("WebFetch's page summarizer (big, NO tools) is a side call", server.tee_call_kind(fetch) == "side")
 check("a small call is a side call even with tools", server.tee_call_kind(small) == "side")
 check("an Agent subagent is a subagent", server.tee_call_kind(subb) == "subagent")
-check("tee_is_main_call takes the body", server.tee_is_main_call(conv) and not server.tee_is_main_call(fetch))
 
 print("SseTextTap:")
 def sse(*events):

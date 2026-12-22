@@ -48,6 +48,7 @@ class FakeSession:
         self.cid = cid
         self.account = account
         self.alive = True
+        self.starting = False
         self.busy = False
         self.bg = False
         self.ceremony = False
@@ -364,6 +365,17 @@ s._gate_deadline = time.time() - 1
 check("gate window already over → ready at once", wait_ready(s, timeout=0.05) is True)
 s._started_evt.clear()
 check("…but never without SessionStart", wait_ready(s, timeout=0.05) is False)
+
+print("\na session still parked after a restart is woken, not skipped")
+s = FakeSession("parked", "fresh")
+s.alive, s.starting = False, True
+m = build([FakeAccount("fresh", 5.0)], [s])
+check("the prompt is delivered", m.send_prompt("parked", "hello") is True and s.sent == ["hello"],
+      f"sent={s.sent}")
+s = FakeSession("gone", "fresh")
+s.alive = False
+m = build([FakeAccount("fresh", 5.0)], [s])
+check("a dead session still refuses", m.send_prompt("gone", "hello") is False and not s.sent)
 
 if FAILED:
     print(f"\n{len(FAILED)} FAILED: {FAILED}")

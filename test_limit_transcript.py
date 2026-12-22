@@ -104,7 +104,7 @@ PROMPT = "so are you saying we are safe to make a tweet"
 s = types.SimpleNamespace(
     cid="pashov", account="sub4", config_dir="/tmp/sub4", alive=True,
     ceremony=False, eng=types.SimpleNamespace(routes_accounts=True),
-    last_bounce_rescue=0.0, _limit_kind="weekly", busy=False,
+    last_bounce_rescue=0.0, busy=False,
     hook_count=7, hooks_at_prompt=5, last_prompt=PROMPT, model="claude-fable-5-2")
 m.sessions[s.cid] = s
 

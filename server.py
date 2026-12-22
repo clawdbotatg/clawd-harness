@@ -62,6 +62,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -197,11 +198,10 @@ WRAP_GRACE_S = int(os.environ.get("WRAP_GRACE_S", "20"))    # close anyway if no
 # prompt — the 📑 chip's own copy of the text carries the placeholder). A
 # single HANDOFF.md overwrote itself every wrap, so a project worked over and
 # over kept only its last handoff (Austin, 09-15: "I may wanna read back
-# through all the different handoffs"). The self-close gate tolerates those
-# untracked files (`_worktree_dirty`) — and the pre-09-15 HANDOFF.md, still
-# lying around in older checkouts; everything else still has to be committed
-# or stashed. A project whose own instructions keep handoffs in a tracked log
-# (HISTORY.md here) is the stated exception.
+# through all the different handoffs"). The self-close's list of uncommitted
+# files (`_worktree_dirty`) leaves those out — and the pre-09-15 HANDOFF.md,
+# still lying around in older checkouts. A project whose own instructions keep
+# handoffs in a tracked log (HISTORY.md here) is the stated exception.
 HANDOFF_FILE = "HANDOFF.md"          # the pre-09-15 single file: never written now, still tolerated
 HANDOFF_GLOB = "HANDOFF-*.md"        # the exclude entry; one file per wrap
 
@@ -805,12 +805,6 @@ def tee_call_kind(body):
     return "main" if d.get("tools") else "side"
 
 
-def tee_is_main_call(body):
-    """The conversation call — see tee_call_kind. (Takes the body, not its
-    length: a 40 KB WebFetch page is not the conversation.)"""
-    return tee_call_kind(body) == "main"
-
-
 class SseTextTap:
     """Pull assistant prose out of a Messages SSE stream, chunk by chunk.
     feed(bytes) → [("block", ""), ("text", delta), ("tool", ""), …]: a "block"
@@ -1254,6 +1248,22 @@ _LIMIT_SYNTH_RE = re.compile(
 # it, so the rescue trusts the CLI's words instead of gating on SUB_HOT.
 _LIMIT_MODEL_RE = re.compile(
     r"(?:fable|opus|sonnet|model)\S* limit|spend limit", re.I)
+_LIMIT_NAMED_RE = re.compile(r"(fable|opus|sonnet)[a-z0-9.\s-]{0,12}limit", re.I)
+LimitWall = namedtuple("LimitWall", "modal kind model")
+
+
+def _limit_wall(text, modal, kind):
+    """What one limit banner said, handed to rescue_limit_wall as a value:
+    the PTY scan and the transcript trip run on different threads, and a
+    shared flag let one overwrite the other's verdict mid-confirm. `model`
+    is the one model it names; "" for a spend cap or a plan-wide limit."""
+    named = {m.lower() for m in _LIMIT_NAMED_RE.findall(text)}
+    one = named.pop() if len(named) == 1 else ""
+    if re.search(r"spend\s*limit", text, re.I):
+        one = ""
+    return LimitWall(modal, "weekly" if modal else kind, one if modal else "")
+
+
 # Send watchdog: every delivered message must produce a UserPromptSubmit hook
 # within seconds. A hard-walled CLI answers with its limit line and fires NO
 # hook at all (proven live 2026-07-12 03:2x: send → hook-silent 881s → only
@@ -1373,8 +1383,8 @@ SUB_CAP_EVAC_BATCH = int(os.environ.get("SUB_CAP_EVAC_BATCH", "4"))
 # session in a single sweep: 10 simultaneous context re-ingests landed on the
 # fresh pool, spent enough of it to drain that pool too, and the next sweep
 # marched everyone back. The logs showed the ping-pong plainly — sub4->clawd
-# 89 times, clawd->sub4 67 times in one day. The sweep re-runs every ~15s, so
-# a small cap still clears a 10-session evacuation inside a minute; it just
+# 89 times, clawd->sub4 67 times in one day. The sweep re-runs after each poll
+# that changed something, so a small cap still clears an evacuation; it just
 # arrives as a queue instead of a herd. 0 = unlimited (old behaviour).
 SUB_HANDOFF_BATCH = int(os.environ.get("SUB_HANDOFF_BATCH", "2"))
 # How long a pending graceful restart waits for mid-turn work before taking the
@@ -1591,8 +1601,8 @@ def lan_ip():
 def _worktree_dirty(path):
     """The first lines of `git status --porcelain` for a git checkout at
     `path` ("" = clean, not a repo, or git unavailable). The 📑 self-close
-    gate: a dirty tree also blocks that box's auto-pull, so "wrap" must
-    leave it clean. Untracked files count — they're exactly what gets lost —
+    names these files in its reply; since 09-11 they no longer block it.
+    Untracked files count — they're exactly what gets lost —
     with ONE exception: untracked HANDOFF-*.md at the root (and the pre-09-15
     HANDOFF.md) are the wrap's own local handoffs (deliberately uncommitted;
     normally hidden by the exclude entry `_exclude_handoff` writes, tolerated
@@ -2464,7 +2474,7 @@ def _watch_usage_refresh(name):
         else:
             pct, windows, org = got
             st.update(data={"pct": round(pct, 1), "windows": windows,
-                            "org": org}, err="")
+                            "org": org}, err="", read_at=time.time())
     finally:
         st["at"] = time.time()
         st["busy"] = False
@@ -2480,7 +2490,7 @@ def _watch_usage_write(name, st):
         "name": name, "email": "", "org": d.get("org", ""), "watch": True,
         "status": "revoked" if st["err"].startswith("revoked") else
                   "ready" if d else "unknown",
-        "usage": {"checkedAt": st["at"], "pct": d.get("pct"),
+        "usage": {"checkedAt": st.get("read_at", 0.0), "pct": d.get("pct"),
                   "windows": d.get("windows") or []}}]}
     try:
         os.makedirs(WATCH_USAGE_DIR, mode=0o755, exist_ok=True)
@@ -3620,6 +3630,7 @@ def _pool_out_of_fable(s):
     acct = getattr(mgr, "accounts", {}).get(getattr(s, "account", "")) if mgr else None
     return bool(acct and time.time() < getattr(acct, "walled_until", 0.0)
                 and getattr(acct, "wall_kind", "") == "weekly"
+                and getattr(acct, "wall_model", "") in ("", "fable")
                 and not getattr(s, "ceremony", False))
 
 
@@ -3661,7 +3672,7 @@ class ClaudeEngine(Engine):
             argv += ["--append-system-prompt", "\n\n".join(rules)]
         if _pool_out_of_fable(s):
             # Spawned onto a pool the CLI already walled (org spend cap / Fable
-            # limit) — the router only does that when every pool is walled.
+            # limit): nowhere has Fable left, or the CLI default is not Fable.
             # Start on Opus instead of walling the first prompt: a /model typed
             # after a wall dies with the process, so every restart, handoff and
             # new tab used to hit the wall again (Austin, 11-16: "in the worst
@@ -3993,7 +4004,7 @@ class QwenEngine(ClaudeEngine):
             env[k] = QWEN_MODEL
         # telemetry, update checks, error reports: all off
         env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
-        ctx = ((_qwen["data"] or {}).get("ctx")) or 0
+        ctx = ((_qwen["data"] or qwen_meta(wait=True) or {}).get("ctx")) or 0
         if ctx:
             # The CLI does not know this model and assumes a far larger
             # window; tell it the real one so it compacts before the server
@@ -4003,6 +4014,9 @@ class QwenEngine(ClaudeEngine):
             env.setdefault("CLAUDE_CODE_RESUME_THRESHOLD_MINUTES",
                            RESUME_MODAL_FLOOR_MIN)
         _seed_qwen_store(s.workdir())
+
+    def bg_probe(self, s):                       # its status files live in its own store
+        return s._bg_probe_claude(QWEN_STORE)
 
     def transcript_globs(self, s):
         return [f"{QWEN_STORE}/projects/*/{s.session_id}.jsonl"]
@@ -4164,7 +4178,9 @@ def _codex_app_server_call(methods, timeout=15.0):
         proc = subprocess.Popen(
             [CODEX_BIN, "app-server"], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, bufsize=1, env={**os.environ, "CODEX_HOME": CODEX_STORE})
+            text=True, bufsize=1,
+            env={**{k: v for k, v in os.environ.items()
+                    if k not in ENGINES["codex"].scrub_extra}, "CODEX_HOME": CODEX_STORE})
     except Exception as e:
         return {}, f"spawn failed: {e}"
     out, deadline = {}, time.time() + timeout
@@ -4536,8 +4552,6 @@ class ClaudeSession:
         self.hooks_at_prompt = 0                  # hook_count when it landed — "did that turn ever progress?"
         self._limit_raw = b""                     # rolling RAW PTY bytes, for the limit banner/modal scan
         self._limit_seen_at = 0.0                 # cooldown anchor for banner-triggered rescues
-        self._limit_modal = False                 # last scan was the model-scoped credits dialog
-        self._limit_kind = "session"              # which wall the last scan saw (session | weekly …)
         # The PTY limit scan arms on the first Enter into THIS process: a
         # --resume repaints the old conversation, and a limit line in that
         # history is not a wall now — worse, its confirm meets the resume
@@ -4648,6 +4662,12 @@ class ClaudeSession:
         fresh.wrap_turns_left = self.wrap_turns_left
         fresh.wrap_closing = self.wrap_closing
         fresh.wrap_kill = self.wrap_kill
+        # Same for the 🔍 check arm and the auto-TLDR arm.
+        fresh.check_armed_at = self.check_armed_at
+        fresh.check_after = self.check_after
+        fresh.check_engine = self.check_engine
+        fresh.check_brief = self.check_brief
+        fresh.auto_tldr_armed = self.auto_tldr_armed
         # Live (non-persisted) state the respawn must also keep: the PTY
         # geometry. Not a ctor param — it belongs to whoever is viewing, not
         # to the session — but the replacement must open at the same dims
@@ -5011,13 +5031,13 @@ class ClaudeSession:
                 return text, whole
             window *= 4
 
-    def _bg_probe_claude(self):
+    def _bg_probe_claude(self, base=""):
         """One read-only look at claude's status file → "shell" | "agent" | "".
         No state change — safe to call from any thread (the handoff guards use
         it fresh, skipping poll_bg's UI debounce)."""
         if not (self.alive and self.os_pid and not self.busy):
             return ""
-        base = self.config_dir or os.path.expanduser("~/.claude")
+        base = base or self.config_dir or os.path.expanduser("~/.claude")
         try:
             with open(os.path.join(base, "sessions",
                                    f"{self.os_pid}.json")) as f:
@@ -5245,7 +5265,8 @@ class ClaudeSession:
             acct = self.manager.accounts.get(self.account)
             if self.eng.routes_accounts \
                     and not self.ceremony and acct and (acct.broken
-                         or (acct.usage or {}).get("pct", 0) >= SUB_EXHAUSTED):
+                         or (_acct_pct(acct, _session_need(self)) or 0)
+                         >= SUB_EXHAUSTED):
                 threading.Thread(target=self.manager.rescue_bounced_prompt,
                                  args=(self, prompt, self.hook_count),
                                  daemon=True).start()
@@ -5928,7 +5949,7 @@ class ClaudeSession:
                     self._scan_for_onboarding(chunk)
             # NOT fenced behind routes_accounts: answering a modal is a TUI
             # act, not a subscription-router one. Its fence is the Engine's
-            # own resume_gate_key, which is empty everywhere but claude.
+            # own resume_gate_key (empty for codex).
             if self._gate_deadline:
                 self._scan_for_resume_gate(chunk)
             if self.eng.ready_on_title_spin and not self._started_evt.is_set():
@@ -5948,7 +5969,8 @@ class ClaudeSession:
         # Stamp the account: the poller must not consume this grant for
         # SUB_REFRESH_EXIT_GRACE — the dying claude's last token rotation
         # may still be settling (or stranded, if it was killed mid-refresh).
-        self.manager.acct_last_exit[self.account or "default"] = time.time()
+        if self.eng.routes_accounts:             # codex/qwen hold no claude grant
+            self.manager.acct_last_exit[self.account or "default"] = time.time()
         print(f"[session {self.cid[:8]}] PTY closed / {self.engine} exited", flush=True)
         # An account handoff replaces this object under the same cid — the
         # dying child's exit must not paint "session ended" over its successor.
@@ -6003,7 +6025,7 @@ class ClaudeSession:
         modal = _LIMIT_MODAL_RE.search(flat)
         if not (banner or modal):
             return
-        self._limit_kind = ("weekly" if modal or re.search(
+        kind = ("weekly" if modal or re.search(
             r"weekly limit|usage for this week", spaced, re.I) else "session")
         # The model-scoped credits dialog is authoritative on its own: the
         # usage endpoint does NOT show the included-Fable allowance as spent
@@ -6019,9 +6041,7 @@ class ClaudeSession:
                 re.sub(r"\s+", "", getattr(self, "last_prompt", "") or "").lower():
             self._limit_raw = b""
             return                               # the user's own pasted dialog
-        self._limit_modal = bool(modal)
-        if self._limit_modal:
-            self._limit_kind = "weekly"
+        wall = _limit_wall(modal.group(0) if modal else "", bool(modal), kind)
         self._limit_raw = b""                    # don't re-match this paint
         now = time.time()
         if now - self._limit_seen_at < BOUNCE_COOLDOWN:
@@ -6029,8 +6049,8 @@ class ClaudeSession:
         self._limit_seen_at = now
         print(f"[session {self.cid[:8]}] limit banner/modal in the PTY on "
               f"{self.account} — confirming against the endpoint", flush=True)
-        threading.Thread(target=self.manager.rescue_limit_wall, args=(self,),
-                         daemon=True).start()
+        threading.Thread(target=self.manager.rescue_limit_wall,
+                         args=(self, None, wall), daemon=True).start()
 
     def _scan_for_onboarding(self, chunk):
         """First-launch tripwire: claude paints the theme picker only when
@@ -6171,7 +6191,8 @@ class ClaudeSession:
         while self.alive and target:
             self.transcript_path = target
             try:
-                f = open(target, "r")
+                # errors="replace": a half-written character must not end the tail
+                f = open(target, "r", encoding="utf-8", errors="replace")
             except OSError:
                 # claude reports transcript_path on SessionStart *before* it
                 # creates the file (it's written lazily on the first turn), so
@@ -6257,15 +6278,15 @@ class ClaudeSession:
         if now - self._limit_synth_seen_at < BOUNCE_COOLDOWN:
             return
         self._limit_synth_seen_at = now
-        self._limit_modal = bool(_LIMIT_MODEL_RE.search(raw))
-        self._limit_kind = ("weekly" if self._limit_modal
-                            or re.search(r"weekly", raw, re.I) else "session")
+        modal = bool(_LIMIT_MODEL_RE.search(raw))
+        wall = _limit_wall(raw, modal, "weekly" if modal
+                           or re.search(r"weekly", raw, re.I) else "session")
         # A model-scoped or spend-cap reply is invisible to the usage
         # endpoint's overall percentage — trust the CLI's own words.
         print(f"[session {self.cid[:8]}] limit reply in the transcript on "
               f"{self.account} — confirming against the endpoint", flush=True)
         threading.Thread(target=self.manager.rescue_limit_wall,
-                         args=(self, self.last_prompt), daemon=True).start()
+                         args=(self, self.last_prompt, wall), daemon=True).start()
 
     def _on_login_expired(self):
         """The transcript just showed the CLI's 'Login expired · Please run
@@ -7258,10 +7279,12 @@ class SessionManager:
                 # Capability first, then headroom — but this list is a
                 # SURVIVAL path (the recorded account is signed out and the
                 # session must resume somewhere), so it only ever reorders.
+                fam = _model_family(e.get("model")) or _spawn_family()
                 alts = sorted([a for a in self.accounts.values()
                                if a.ready and not a.broken],
-                              key=lambda a: (not a.routable(),
-                                             (a.usage or {}).get("pct", 100.0)))
+                              key=lambda a: (_acct_walled(a, fam),
+                                             not _acct_routable(a, fam),
+                                             _pct_or_full(a, fam)))
                 alt = next((a for a in alts
                             if _creds_state(a.config_dir) != "absent"), None)
                 if acct_entry:
@@ -7437,6 +7460,8 @@ class SessionManager:
             print(f"[project {p.name}] {what} → dropped", flush=True)
             for cid in cids:
                 self.close(cid, _broadcast=False, reason="project gone")
+            if cids:
+                self.broadcast_closed()
             changed = True
         if self._reconcile_locals():
             changed = True
@@ -7516,7 +7541,7 @@ class SessionManager:
             taken += [c for c in getattr(self, "_fleet_emoji_taken", ())
                       if _emoji_norm(c) != own]
             titles = [s.title for s in self._ordered()
-                      if s.pid == cand.pid and s.title]
+                      if s.pid == cand.pid and s.title and not s.eng.private]
         self._emoji_busy = True
         threading.Thread(target=self._emoji_generate,
                          args=(cand, taken, titles), daemon=True).start()
@@ -7959,7 +7984,7 @@ class SessionManager:
                 stale.append(a)
         return fresh, stale
 
-    def _mark_pool_walled(self, acct, kind="session"):
+    def _mark_pool_walled(self, acct, kind="session", model=""):
         """Quarantine a CLI-confirmed limit pool until its matching reset.
 
         The terminal wall plus a failed/rate-limited usage confirmation is an
@@ -8004,10 +8029,11 @@ class SessionManager:
             until = now + (WALL_WEEKLY_FALLBACK if kind == "weekly"
                            else WALL_SESSION_FALLBACK)
         # Only one model's window full (e.g. '7d fable') = that model is
-        # walled; the plan still runs the others. Any plan-wide window full,
-        # or no full window at all, walls the whole pool.
+        # walled; the plan still runs the others. Any plan-wide window full
+        # walls the whole pool. No full window at all (the endpoint lags the
+        # CLI): `model`, the one the CLI's own words named, else the pool.
         wall_model = (next(iter(full_fams)) if len(full_fams) == 1
-                      and None not in full_fams else "")
+                      and None not in full_fams else "") if full else model
         pool = acct.org or ("\x00solo:" + acct.name)
         with self.lock:
             members = [a for a in self.accounts.values()
@@ -8170,7 +8196,7 @@ class SessionManager:
             return ("move", best, f"target has {cur_pct - best_pct:.0f} points more headroom")
         return ("stay", None, "healthy pool; headroom gap under hysteresis")
 
-    def _dead_pool_estimate(self, a, now):
+    def _dead_pool_estimate(self, a, now, fam=None):
         """What we KNOW about a SIGNED-OUT login's pool: its last reading,
         only while that reading is still worth trusting — younger than
         USAGE_STALE_TRUST and from before its weekly window reset. Anything
@@ -8180,13 +8206,13 @@ class SessionManager:
         (2026-09-14). Other machines burn the same org; a stale number is
         not a number."""
         u = a.usage or {}
-        pct = u.get("pct")
+        pct = _acct_pct(a, fam)
         if pct is None:
             return None
         checked = u.get("checkedAt") or 0
         if now - checked > USAGE_STALE_TRUST:
             return None
-        reset = _weekly_reset(u)
+        reset = _weekly_reset(u, fam)
         if reset and checked < reset <= now:
             return None
         return float(pct)
@@ -8218,11 +8244,11 @@ class SessionManager:
                 continue
             if a.org and a.org in live_orgs:
                 continue
-            est = self._dead_pool_estimate(a, now)
+            est = self._dead_pool_estimate(a, now, fam)
             if est is None:
                 unknown.append(((a.usage or {}).get("checkedAt") or 0, a.name, a))
             else:
-                known.append((est, _weekly_reset(a.usage) or float("inf"), a.name, a))
+                known.append((est, _weekly_reset(a.usage, fam) or float("inf"), a.name, a))
         if not known and not unknown:
             return None
         # what the router can do WITHOUT that login: the pool this session
@@ -8230,10 +8256,9 @@ class SessionManager:
         cur = self.accounts.get(s.account)
         decision, target, _ = self._route_decision(s)
         eff = target if (decision == "move" and target) else cur
-        eff_u = (eff.usage or {}) if eff else {}
-        eff_pct = eff_u.get("pct")
+        eff_pct = _acct_pct(eff, fam) if eff else None
         eff_dead = (eff is None or eff.broken
-                    or now < getattr(eff, "walled_until", 0.0)
+                    or _acct_walled(eff, fam, now)
                     or (eff_pct is not None and eff_pct >= SUB_EXHAUSTED))
         if known:
             known.sort(key=lambda t: t[:3])
@@ -8272,10 +8297,10 @@ class SessionManager:
             "event": "prompt_route", "cid": s.cid, "prompt_id": prompt_id,
             "via": via,
             "source": s.account, "source_org": (cur.org if cur else "") or "",
-            "source_pct": (cur.usage or {}).get("pct") if cur else None,
+            "source_pct": _acct_pct(cur, _session_need(s)) if cur else None,
             "target": best.name if best else None,
             "target_org": (best.org or "") if best else None,
-            "target_pct": (best.usage or {}).get("pct") if best else None,
+            "target_pct": _acct_pct(best, _session_need(s)) if best else None,
             "requested_model": _session_need(s) or ("fable" if SUB_REQUIRE_FABLE else "any"),
             "decision": decision, "reason": reason, "applied": bool(applied),
         }), flush=True)
@@ -8353,7 +8378,8 @@ class SessionManager:
                           "delivered", flush=True)
                     return False
                 # "stayed": _handoff declined (busy/dead re-check) — in place.
-            if not s.alive:
+            if not s.alive and not s.starting:   # `starting` = parked at boot; send_message wakes it
+                print(f"[session {cid[:8]}] not running — prompt not delivered", flush=True)
                 return False
             s.send_message(text)
             return True
@@ -8373,7 +8399,7 @@ class SessionManager:
                 return False                     # never drop the last usable login
             del self.accounts[name]
             if self.active_account == name:
-                best = min(others, key=self._route_key)
+                best = min(others, key=lambda a: self._route_key(a, _session_need()))
                 self.active_account = best.name
                 self.last_switch_at = time.time()
         print(f"[account {name}] removed from roster (credentials untouched)",
@@ -8473,7 +8499,13 @@ class SessionManager:
         # poll under a hard parallel burn — watch the endgame 3× closer
         # so evacuation fires from headroom data, not the banner tripwire.
         def _ttl(a):
-            pct = (a.usage or {}).get("pct")
+            # a model's own window that is already full (7d fable) can't get
+            # hotter: it must not hold the fast cadence until its reset
+            used = [w.get("used") for w in (a.usage or {}).get("windows") or []
+                    if isinstance(w.get("used"), (int, float))
+                    and not (w["used"] >= 100 and _model_family(
+                        f"{w.get('key', '')} {w.get('label', '')}"))]
+            pct = max(used) if used else (a.usage or {}).get("pct")
             near_hot = pct is not None and pct >= SUB_HOT - 15
             return USAGE_TTL / 3 if near_hot else USAGE_TTL
         due = [a for a in accts if a.ready and not a.broken and
@@ -8503,7 +8535,8 @@ class SessionManager:
             # the store fresh whenever it actually works.
             with self.lock:
                 live = {s.account or "default"
-                        for s in self.sessions.values() if s.alive}
+                        for s in self.sessions.values()
+                        if s.alive and s.eng.routes_accounts}
                 last_exit = dict(self.acct_last_exit)
             # ...and claude processes we did NOT spawn hold grants too
             # (a hand-launched terminal claude, cont's keepalive ping, a
@@ -8688,8 +8721,8 @@ class SessionManager:
 
         def take_slot():
             """Consume one of this sweep's handoff slots. False = budget spent;
-            the caller leaves the session where it is and the next sweep (~15s)
-            picks it up."""
+            the caller leaves the session where it is and a later sweep (after
+            the next poll) picks it up."""
             nonlocal moved
             if SUB_HANDOFF_BATCH and moved >= SUB_HANDOFF_BATCH:
                 return False
@@ -8721,15 +8754,21 @@ class SessionManager:
                     print(f"[handoff {s.cid[:8]}] busy but hook-silent "
                           f"{int(now - s.last_active)}s on dead plan {s.account} — "
                           "treating as stuck", flush=True)
-                    s.busy = False
                     stuck = True
                 if blind:
                     cur = self.accounts.get(s.account)
                     if cur and cur.org and cur.org == best.org and not cur.broken:
                         continue                 # same org: a blind sibling buys nothing
+                # A prompt that never got a hook was eaten by the wall.
+                bounced = (s.hook_count == s.hooks_at_prompt
+                           and bool(s.last_prompt.strip()))
+                if not bounced and not s._has_conversation():
+                    continue                     # nothing to move — must not eat a slot
                 if not take_slot():
                     deferred += 1
                     continue
+                s.busy = False                   # only once it really moves: a deferred
+                #                                  one must still read as stuck next sweep
                 if blind:
                     self._blind_log(s, best, "stuck on a drained plan")
                 # What the dead plan ate rides along (2026-09-20: a wrap
@@ -8737,9 +8776,7 @@ class SessionManager:
                 # this later move resumed the session with the prompt gone):
                 # a prompt that never got a hook is retyped, a turn the wall
                 # cut is continued — the tripwire's own heal.
-                bounced = (s.hook_count == s.hooks_at_prompt
-                           and bool(s.last_prompt.strip()))
-                self._handoff(s, best)
+                self._handoff(s, best, fresh_if_empty=bounced)
                 self._finish_rescue(s, bounced, stuck and not bounced)
                 continue
             if s.busy or blind:
@@ -8750,6 +8787,8 @@ class SessionManager:
                 # rebalance) aren't worth that; only the drained rescue above
                 # may still take the session.
                 continue
+            if not s._has_conversation():
+                continue                         # _handoff would decline it — don't spend a slot
             # Capability evacuation: a session parked on a plan that can't do
             # fable is on the wrong pool no matter how much headroom it has —
             # sessions that were routed there before the plan changed under
@@ -9020,10 +9059,11 @@ class SessionManager:
         a cool pool sat one stale reading away. One line, with what the
         router saw, so the next reader starts at checkedAt ages (the
         EXPECTATIONS.md debugging rule) instead of at the tripwire."""
-        fresh, stale = self._candidates()
+        fam = _session_need(s)
+        fresh, stale = self._candidates(fam)
         def fmt(a):
-            age = (time.time() - (a.usage.get("checkedAt") or 0)) / 60
-            return f"{a.name} {a.usage['pct']:.0f}%/{age:.0f}m"
+            age = (time.time() - ((a.usage or {}).get("checkedAt") or 0)) / 60
+            return f"{a.name} {_pct_or_full(a, fam):.0f}%/{age:.0f}m"
         print(f"[session {s.cid[:8]}] {what} on {s.account} — nowhere better "
               f"to go (router's best: "
               f"{fmt(best) if best else 'none'}; fresh: "
@@ -9055,7 +9095,7 @@ class SessionManager:
         except Exception as e:
             print(f"[session {s.cid[:8]}] fable→opus failed: {e}", flush=True)
 
-    def rescue_limit_wall(self, s, prompt=None):
+    def rescue_limit_wall(self, s, prompt=None, wall=LimitWall(False, "session", "")):
         """The CLI just painted its limit banner in this session's terminal
         (_scan_for_limit). That's the zero-lag wall signal — hooks are silent
         from here and the sweep is BUSY_STUCK away — but PTY text alone is
@@ -9082,20 +9122,21 @@ class SessionManager:
         # endpoint mute OR 429 → believe the banner (the PTY text is the
         # independent evidence a bare poller 429 lacks)
         walled = got is None or got in (AUTH_FAIL, RATE_LIMITED)
-        # The credits dialog is a Fable wall: this session runs Fable now,
-        # whatever its transcript last said.
-        fam = "fable" if getattr(s, "_limit_modal", False) else _session_need(s)
+        # The model the CLI named is the one this session runs now, whatever
+        # its transcript last said. A dialog that names none is a Fable wall
+        # or a spend cap; both route as Fable.
+        fam = wall.model or ("fable" if wall.modal else _session_need(s))
         if got and got not in (AUTH_FAIL, RATE_LIMITED):
             pct, windows = got
             # The credits dialog ("You've reached your Fable limit") is the
             # CLI's own verdict and the endpoint can't see it — trust it.
             walled = (_usage_pct({"pct": pct, "windows": windows}, fam) >= SUB_HOT
-                      or bool(getattr(s, "_limit_modal", False)))
+                      or wall.modal)
             if acct:
                 with self.lock:
                     now2 = time.time()
                     acct.record_usage(pct, windows, now2)
-                    acct.broken = False
+                    acct.broken = bool(acct.login_gone)   # never re-admit a retired login
         if not walled:
             # A no-op must not burn the cooldown: on 2026-11-13 the PTY
             # banner (gated, 52% → no-op) ate it, and the <synthetic> spend-
@@ -9104,7 +9145,7 @@ class SessionManager:
             return                               # echoed/stale banner on a cool pool
         # Persist the CLI's stronger verdict before selection so this rescue
         # AND brand-new sessions cannot route straight back to the same pool.
-        self._mark_pool_walled(acct, getattr(s, "_limit_kind", "session"))
+        self._mark_pool_walled(acct, wall.kind, wall.model)
         best = self.accounts.get(self._best_account(fam) or "")
         if (not best or best.name == s.account
                 or (acct and acct.org and best.org and acct.org == best.org)
@@ -9114,7 +9155,7 @@ class SessionManager:
             if not alt:
                 self._stay_put_log(s, best, "limit banner confirmed")
                 self.broadcast_accounts()
-                if getattr(s, "_limit_modal", False):
+                if wall.modal and fam == "fable":
                     # Every pool is out of Fable too: stay on this login but
                     # leave Fable for Opus (Austin, 11-12) instead of sitting
                     # on a menu whose default is Sonnet.
@@ -9315,7 +9356,7 @@ class SessionManager:
         if has_conversation and base_src != base_dst:
             try:
                 src = Path(src)
-                rel = src.relative_to(base_src)  # projects/<munged-cwd>/<sid>.jsonl
+                src.relative_to(base_src)        # projects/<munged-cwd>/<sid>.jsonl; ValueError = outside
                 for extra in [src, src.with_suffix("")]:   # + subagents dir if present
                     if not extra.exists():
                         continue
@@ -9705,6 +9746,8 @@ class SessionManager:
             iron_changed = self._iron_forget_pid(pid)
         for cid in cids:
             self.close(cid, _broadcast=False)
+        if cids:
+            self.broadcast_closed()
         print(f"[project {p.name}] local project detached "
               f"(folder untouched: {p.path})", flush=True)
         if iron_changed:
@@ -9912,20 +9955,6 @@ class SessionManager:
         # pinned (the harness itself) first, then warmest first
         return sorted(self.projects.values(),
                       key=lambda p: (not p.pinned, -self._warmth(p)))
-
-    def session_counts(self, pid):
-        """(total, busy, waiting) sessions for a project — busy = a turn in
-        flight; waiting = blocked on an interactive prompt (needs you)."""
-        with self.lock:
-            total = busy = waiting = 0
-            for s in self.sessions.values():
-                if s.pid == pid:
-                    total += 1
-                    if s.waiting:
-                        waiting += 1
-                    elif s.busy:
-                        busy += 1
-            return total, busy, waiting
 
     def projects_meta(self):
         counts = {}                              # pid → [total, busy, waiting], one pass
@@ -11995,6 +12024,8 @@ class Handler(BaseHTTPRequestHandler):
                     ref=str(frame.get("id") or ""), lev=str(frame.get("lev") or ""), via="page")
                 if not changed and frame.get("op") != "clear":
                     client.send_json({"type": "error", "error": f"tasks: {msg}"})
+            else:
+                client.send_json({"type": "error", "error": "tasks: unknown session or op"})
         elif t == "restart":
             # force=True is the banner's "restart now" — a deliberate human act
             # that accepts cutting whatever the banner just told them is running.
