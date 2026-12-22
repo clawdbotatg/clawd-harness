@@ -66,9 +66,9 @@
 > parsed fine, both sides of the conversation vanished, and the transcript
 > looked broken when one lookup was. `_collect_codex_text` handles all three.
 >
-> Corollary for testing: `transcript_tail(n=8)` on a codex session returns
-> nothing even when everything works — the last raw lines of a rollout are
-> `token_count` / `turn_context` noise the parser correctly drops. Ask for 60.
+> Fixed since: the last raw lines of a rollout are `token_count` /
+> `turn_context` noise the parser drops, so a short tail used to come back
+> empty. `tail_events` now counts parsed events, so `n=8` works (max 50).
 >
 > ### Three more shape traps (heart, 2026-08-07, against a real rollout)
 >
@@ -146,7 +146,7 @@ a second engine a plug-in rather than a rewrite.
 | usage numbers | OAuth usage endpoint | `rate_limits` inside `token_count` events in the rollout JSONL |
 
 The hook payload compatibility is the headline: `on_hook()` in `server.py`
-(L1570) keys off `hook_event_name`, `prompt`, `tool_name`, `session_id`,
+keys off `hook_event_name`, `prompt`, `tool_name`, `session_id`,
 `transcript_path`, `last_assistant_message` — **Codex emits all of those under
 the same names.** The busy pill, the tab-age anchor, `_follow_session`'s
 rotation handling, and the naming/digest triggers all work unmodified.
@@ -191,17 +191,19 @@ Fix: **inject `HARNESS_CID` into the child env** and have the hook command
 echo it back (hook processes are children of codex, so they inherit it). The
 `/hook` endpoint already routes by `cid` in the query string — the codex hook
 command just reads `$HARNESS_CID` instead of having it baked in. The session
-learns its `session_id` from the first SessionStart payload, and
-`_follow_session` (L1952) already handles id changes because claude rotates ids
+learns its `session_id` from the first SessionStart payload (since codex 0.160
+that fires only with the first prompt, so "ready" is read from the window
+title's spinner instead: `_scan_for_title_ready`), and
+`_follow_session` already handles id changes because claude rotates ids
 on compaction. Small change; the machinery exists.
 
-Fallback glob for `_find_transcript` (L1949) becomes
+Fallback glob for `_find_transcript` becomes
 `$CODEX_HOME/sessions/*/*/*/rollout-*-<sid>.jsonl`.
 
 ### 3. Hooks aren't per-session
 
 `--settings <path>` gives every claude session its own throwaway hook file
-(`_write_hook_settings`, L1548) that never touches the user's config. Codex
+(`_write_hook_settings`) that never touches the user's config. Codex
 discovers hooks from config layers (`$CODEX_HOME/hooks.json`, `<repo>/.codex/`),
 not from a CLI flag.
 
@@ -226,15 +228,17 @@ engines and the blocked pill works unchanged.
 Sessions also spawn with `-a never -s danger-full-access` (`CODEX_APPROVAL` /
 `CODEX_SANDBOX`) — the equivalent of the bypass-permissions posture claude
 sessions already run in, so routine tool use never blocks a turn that no
-browser client could unblock.
+browser client could unblock. The full argv also has `--no-alt-screen`,
+`-c check_for_update_on_startup=false`, `--no-daemon` (when this codex knows
+it) and `--dangerously-bypass-hook-trust`.
 
 ### 5. `SCRUB_ENV` needs codex names
 
 Gotcha #1 — inherited env putting the child into nested/embedded mode and
 billing metered API instead of the subscription — has an exact codex analogue.
 `OPENAI_API_KEY` in the child env means codex may authenticate as API (billed
-per token) rather than the ChatGPT plan. Add `OPENAI_API_KEY`, `CODEX_*`,
-`OPENAI_BASE_URL` to the scrub list for codex spawns, and prefer
+per token) rather than the ChatGPT plan. Codex spawns strip `OPENAI_API_KEY`,
+`OPENAI_BASE_URL` and `CODEX_API_KEY` (`CodexEngine.scrub_extra`); prefer
 `codex login status` to assert the session is on the plan, not a key.
 
 ### 6. Send/submit timing is unmeasured
@@ -354,7 +358,7 @@ The hook events themselves were confirmed present by string-scanning the
 0.147.0 binary (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`,
 `Stop`, `PermissionRequest`, `hook_event_name`, `transcript_path`,
 `last_assistant_message`) — that compatibility is the whole reason this port is
-cheap. **Whether they fire end-to-end still needs a signed-in codex.**
+cheap. They were later seen firing end to end on a signed-in codex (see the top).
 
 ## The alternative worth knowing about
 

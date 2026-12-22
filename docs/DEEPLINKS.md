@@ -22,7 +22,7 @@ Here a project is identified by its **local pid**.
 |---|---|
 | Projects list | `#/` |
 | One project's sessions | `#/p/<pid>` |
-| A session (transcript) | `#/p/<pid>/s/<cid>` |
+| A session (also opens the terminal) | `#/p/<pid>/s/<cid>` |
 | A session (terminal) | `#/p/<pid>/s/<cid>/tty` |
 | 🔥 the irons list | `#/irons` |
 | One iron | `#/i/<ironId>` — dives into its warmest session; a sessionless iron lands on its page |

@@ -45,7 +45,9 @@ What it restarts:
 | changed | action |
 |---|---|
 | `index.html` / docs | nothing — served per request |
-| `fleet/*.py` | restarts `clawd-fleet-relay` + `clawd-fleet-worker` (both `Restart=always`; clients reconnect) |
+| a file `relay.py` imports (`relay`, `fleet_ws`, `docs_store`, `projkey`, `todo_store`, `webauthn`) | restarts `clawd-fleet-relay` (every phone and worker reconnects) |
+| a file `worker.py` imports (`worker`, `e2e`, `fleet_ws`, `webauthn`, `webpush`, `sysstats`, `buildinfo`, `projkey`) | restarts the box's own `clawd-fleet-worker` |
+| other `fleet/` files (tests, smokes, tools) | nothing |
 | `controller/` | **warns only** — a restart kills a running PM turn, so do it by hand when quiet |
 
 Watch it: `journalctl -u clawd-fleet-pull -f`. Disable:
@@ -87,7 +89,7 @@ worker token, and add its `--machine` id to `FLEET_WORKER_ALLOW` on the box.
 
 **Workers self-restart on code updates.** The harness's auto-pull refreshes the
 checkout, and the worker watches its own import surface (`worker.py`, `e2e.py`,
-`fleet_ws.py`, `webauthn.py`, `webpush.py`, `sysstats.py`): on an mtime change it
+`fleet_ws.py`, `webauthn.py`, `webpush.py`, `sysstats.py`, `buildinfo.py`): on an mtime change it
 waits for the pull to settle (~90s) and for no viewer to be attached (forced after
 30 min), then `execv`s itself. Viewers re-attach with a silent E2E resume — no
 passkey. This closed the gap where worker fixes shipped in git but every box kept
@@ -109,7 +111,8 @@ once didn't: the box sat with no harness for 40 min and every viewer's terminal
 was blank until a manual `launchctl kickstart`. The worker's standing stats link
 is the one thing on the box that sees the harness gone, so after 90s of
 continuous failure it plain-starts the service (`launchctl kickstart` without
-`-k` on macOS, `systemctl --user start clawd-harness` on Linux), retrying every
+`-k` on macOS, `systemctl --user start clawd-harness` on Linux — so there the
+worker must be a **user** service too, see ADD-MACHINE.md step 6), retrying every
 5 min while still down. Start only — a no-op on a live harness, never a kill.
 Knobs: `FLEET_HARNESS_KICK=0` (off), `FLEET_HARNESS_KICK_AFTER`,
 `FLEET_HARNESS_KICK_EVERY`, `FLEET_HARNESS_SERVICE` (label/unit override).
@@ -162,8 +165,8 @@ Apple devices automatically. After (re)provisioning, copy the *public* credentia
 to each worker (the file holds only public keys):
 ```bash
 scp zkllmapi:~/clawd-harness/fleet/.clawd-fleet.passkeys.json ~/clawd/clawd-harness/fleet/
-launchctl kickstart -k gui/$(id -u)/com.clawd.fleet-worker   # reload to pick it up
 ```
+No restart needed: the relay and the workers read the file at every passkey check.
 The worker prints its identity fingerprint + passkey count at startup; the
 browser shows the worker fingerprint on first pin (verify it once).
 
@@ -174,8 +177,31 @@ user-verification check for that credential only; platform passkeys keep UV.
 Chromium on Linux needs `libfido2` for the key to show up. **Lost/stolen key:**
 delete its entry from `.clawd-fleet.passkeys.json` on the relay and every worker
 (`python3 -c "import json;p='.clawd-fleet.passkeys.json';c=json.load(open(p));json.dump([x for x in c if x['id']!='<ID>'],open(p,'w'))"`),
-kick the workers — revoked.
+then, on each of them, stop the service, delete its saved sessions and start it:
+```bash
+# every worker — macOS
+launchctl bootout gui/$(id -u)/com.clawd.fleet-worker
+rm -f ~/clawd/clawd-harness/fleet/.fleet.e2e_resume.json
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clawd.fleet-worker.plist
+# every worker — Linux
+systemctl --user stop clawd-fleet-worker
+rm -f ~/clawd/clawd-harness/fleet/.fleet.e2e_resume.json
+systemctl --user start clawd-fleet-worker
+# the relay box
+sudo systemctl stop clawd-fleet-relay
+rm -f ~/clawd-harness/fleet/.clawd-fleet.sessions.json
+sudo systemctl start clawd-fleet-relay
+```
+**Deleting the entry alone does not revoke it, and neither does a restart.** It
+only stops new sign-ins. A browser that already used the key keeps its relay
+session (which also opens the PM, uploads and the word list) and its resume
+material on each machine for up to 7 days, and neither records which passkey
+made it, so all of them have to go. Stop the service before deleting: a running
+one can write the file back. Your own devices then need one passkey for the
+relay and one per machine.
 
 ## Tests (from `fleet/`, no browser)
-`cd fleet && python3 test_webauthn.py` · `test_relay_passkey.py` · `fleet_smoke.py`
-· `fleet_proxy_smoke.py` · `test_e2e.py` · `test_e2e_mitm.py` · `test_e2e_interop.py` (needs `node`)
+`for t in test_*.py; do python3 $t || echo "FAILED $t"; done` runs them all. The
+main ones: `test_webauthn.py` · `test_relay_passkey.py` · `fleet_smoke.py`
+· `fleet_proxy_smoke.py` · `test_e2e.py` · `test_e2e_mitm.py` · `test_e2e_interop.py` (needs `node`). They use
+free ports and temp state files (`testenv.py`), so two checkouts can run them at once.

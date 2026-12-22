@@ -91,7 +91,9 @@ override `SUB_SPAWN_MODEL`). So with three pools out of Fable but with Opus
 room, an Opus session goes to the one that resets soonest, not to the one pool
 with Fable left. The Fable gate below applies only to Fable sessions, and a
 CLI wall caused by the Fable window alone (`wallModel:"fable"`) leaves the
-pool open for Opus.
+pool open for Opus. The same goes for a CLI message that names one model when
+no usage window reads full: only that model is walled. A full `5h` or `7d`
+window, or a "spend limit" message with no full window, walls the whole pool.
 
 **Eligibility has a prerequisite: the pool's plan must be able to do the
 work.** *(Added 2026-08-09, after the slop@buidlguidl.com org changed to an
@@ -110,12 +112,12 @@ degrades the way it does: `docs/fleet/SUB-ROUTING.md` → "The capability gate".
 ### 3. With headroom on the machine, you are never stuck
 **The guarantee:** if the machine a session runs on holds a working login for
 any pool with headroom, work continues. When a session's pool drains
-(≥ `SUB_EXHAUSTED` = 99% used, or its login breaks, or the usage endpoint
-itself 429s — treated as fully used on purpose), the session is respawned
+(≥ `SUB_EXHAUSTED` = 99% used, or its login breaks), the session is respawned
 under the best pool with `--resume`, transcript linked across, same cid, same
 viewers. This is not theoretical: `~/Library/Logs/clawd-harness.log` shows it
 firing in production (`[handoff …] clawd → ef (plan drained; resuming under
-the fresh one)`).
+the fresh one)`). A bare 429 from the usage endpoint is not a drain; it counts
+only together with a bounced prompt or a limit banner.
 
 **Running sessions follow promise 2 too (added 2026-07-09 evening, at
 Austin's direction).** Handoff used to be drain-rescue only: a session
@@ -354,8 +356,8 @@ at the first natural refresh (~8 h after the day's sign-ins); it either logs
 
 Deploy contract: `git push` → worker machines self-update (~5 min; server.py
 changes wait for idle sessions before the graceful restart) → the relay box
-needs `ssh ubuntu@174.129.67.164 'cd ~/clawd-harness && git pull'` (now
-covered by the `Bash(ssh:*)` allow rule) → **hard-reload the h.atg.link tab**
+pulls itself (~3 min, `clawd-fleet-pull.timer`; by hand:
+`ssh ubuntu@174.129.67.164 'cd ~/clawd-harness && git pull'`) → **hard-reload the h.atg.link tab**
 (an open tab never refetches by itself).
 
 ## Root cause v3 (2026-07-11): the 429 wall — v2's curl never worked once
@@ -621,12 +623,11 @@ When you complete a sign-in ceremony on any machine:
 2. **Within one poll (~3 min, usually immediately)** the bars show the
    pool's REAL windows and accurate headroom. A brand-new or just-reset pool
    shows green, high numbers.
-3. If the card instead shows a single `limited · 0%` row: that is a
-   **placeholder**, not data — the usage endpoint answered 429. The card now
-   says so explicitly (`usage endpoint rate-limited — backing off…`), and it
-   must resolve to real numbers on its own after the Retry-After horizon.
-   A `limited` placeholder that never resolves, or one WITHOUT that
-   explanatory note, is a bug — point here.
+3. If the usage endpoint answers 429, the card keeps its last reading (a new
+   login has none yet) and says `usage endpoint rate-limited — backing off…`.
+   Real numbers must return on their own after the Retry-After horizon. A note
+   that never clears, or a `limited · 0%` row (the old placeholder, now gone),
+   is a bug — point here.
 
 **The incident:** freshly-signed-in and just-reset pools showed `limited ·
 0% · checked 1s ago` indefinitely. Cause: the poller kept calling the usage
@@ -652,16 +653,16 @@ is.
   drain several pools' 5h windows near-simultaneously; the weekly windows are
   the real budget.
 - **Sessions ping-pong between pools as 5h windows heat and cool** (e.g.
-  `slop → clawd (rebalance: weekly resets 7h sooner)` followed an hour later
-  by `clawd → slop (plan drained)`, repeatedly). That's the
+  `slop → clawd (pool 97% hot …)` followed hours later by
+  `clawd → slop (plan drained)`, repeatedly). That's the
   spend-to-~3%-left tuning working: the reset-soonest pool is drained hard,
   walls or goes hot, sessions evacuate, its window resets, they come back.
   Every hop is a seamless `--resume` (same cid, same viewers); the churn
   costs a few seconds of respawn per hop, capped by `HANDOFF_COOLDOWN`
-  (10 min/session). If the hop rate ever bothers, raise
-  `SUB_REBALANCE_MARGIN` or lower `SUB_HOT` — it's tuning, not a bug.
-- A signed-out login shows its **last cached** windows (or a synthetic
-  `limited` row) — historical, not live.
+  (10 min/session). If the hop rate ever bothers, tune
+  `SUB_HOT`; `SUB_REBALANCE_MARGIN` matters only with `SUB_REBALANCE=1` (off
+  by default). It's tuning, not a bug.
+- A signed-out login shows its **last cached** windows — historical, not live.
 
 ## When it breaks, gather this (then point the agent here)
 
@@ -674,7 +675,7 @@ is.
    ages in `.clawd-harness.sessions.json` before reading any routing code —
    stale snapshots (> ~9 min) rank BELOW fresh ones and, since 2026-08-22,
    are only routed to when every fresh pool is hot (the log says so:
-   `every fresh pool is hot — routing to … on a N-min-old reading`); a
+   grep `every fresh pool is hot`); a
    stale-cool pool more than `USAGE_STALE_TRUST` (12 h) old is dropped
    entirely (root cause v3). The refresh lines to grep for (`[creds <dir> …]`):
    `rotated via client ping` = a rotation worked; `refresh ping failed but the

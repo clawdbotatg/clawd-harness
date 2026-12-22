@@ -60,13 +60,12 @@ notes (TLDR/voice, dictation, fork, 🔍 check, iron to-dos, skills):
   (violet, path never leaves the machine) / external (teal, fork-and-PR with a
   standing rule). Secrets load from gitignored `.clawd-harness.env`.
 - **Channels:** WRITE = keystrokes → PTY; READ = raw PTY bytes → xterm.js, and
-  transcript JSONL → slim events. We never parse terminal text — except the
-  three sanctioned PTY tripwires (limit banner, resume gate, onboarding) and
-  the one sanctioned rewrite (a 🏠 qwen session's start header,
-  `_qwen_rewrites`).
+  transcript JSONL → slim events. We never parse terminal text — except four
+  sanctioned PTY scans (limit banner, resume gate, onboarding, codex's window
+  title) and one rewrite (🏠 qwen's start header, `_qwen_rewrites`).
 - **Accounts/routing:** N subscription logins (`~/.clawd-accounts/<name>`),
-  usage-polled; sessions spawn on the coolest pool and get rescued/handed off
-  when a plan walls. The contract is **`EXPECTATIONS.md`** — read it first on
+  usage-polled; sessions spawn on the pool under 97% whose week resets
+  soonest, and move when a plan walls. The contract is **`EXPECTATIONS.md`** — read it first on
   any "my sub broke" report. Everything in the router is fenced behind
   `Engine.routes_accounts` (claude-only). Deep doc:
   `docs/fleet/SUB-ROUTING.md`. Logins die ~30 d after each sign-in (server

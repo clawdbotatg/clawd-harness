@@ -13,9 +13,9 @@
 > gated on `wait_ready` — SessionStart AND resume-gate resolution). The eager
 > sweep still runs until stage 4+ soak. Test: `python3 test_on_demand_routing.py`.
 
-**Status: Phases 0–2 + the local switch rule are BUILT (in the harness).**
-The fleet-wide relay brain (Phases 3–4) and mid-session handoff (Phase 5) are
-still plans. Mechanisms were studied from
+**Status: Phases 0–2, the local switch rule and mid-session handoff (Phase 5)
+are BUILT (in the harness).** The fleet-wide relay brain (Phases 3–4) is
+still a plan. Mechanisms were studied from
 [claw-router](https://github.com/dennisonbertram/claw-router) (local clone at
 `projects/claw-router`, gitignored/disposable) and then **implemented in-house**
 — the harness is pure-stdlib Python and already owns the child env, a poll
@@ -30,8 +30,8 @@ interactive `claude` sessions. Every machine permanently signed into every
 subscription; new sessions spawn under the non-exhausted account whose
 **weekly window resets soonest** (use-it-or-lose-it — drain the
 soonest-resetting sub first; headroom only breaks ties / covers unknown
-resets); switching is debounced so it never ping-pongs; running sessions are
-never interrupted.
+resets); switching is debounced so it never ping-pongs; running sessions
+move only between turns, or when their pool is dead.
 
 ## The four mechanisms (all in `server.py` now)
 
@@ -39,7 +39,8 @@ never interrupted.
    off `CLAUDE_CONFIG_DIR`: each distinct dir gets its own Keychain item
    (macOS: `Claude Code-credentials-<sha256(NFC(dir))[0:8]>`) or its own
    `<dir>/.credentials.json` (Linux). One OAuth login per (machine × account)
-   dir, once — Claude Code refreshes its own tokens after that. An account
+   dir, about every 30 days — Claude Code refreshes its own tokens in between,
+   but the login itself expires. An account
    dir's **absolute path keys its Keychain item — never move it**
    (`~/.clawd-accounts/<name>`, `CLAWD_ACCOUNTS_DIR` to override).
 2. **Headroom is readable.** `GET api.anthropic.com/api/oauth/usage` with
@@ -49,8 +50,9 @@ never interrupted.
    `resets_at`) plus a newer `limits` array carrying model-scoped caps
    (e.g. the Fable weekly limit as `kind:"weekly_scoped"` with
    `scope.model.display_name` and `percent`) that have no legacy key.
-   Headroom = 100 − max(windows, scoped limits). On 401, refresh via
-   `platform.claude.com/v1/oauth/token` with Claude Code's public client id.
+   Headroom = 100 − max(windows, scoped limits). An idle login's
+   expired token is renewed by a small `claude -p` run under that login
+   (`_ping_rotate`); the CLI saves the new tokens itself.
    **Undocumented — every consumer degrades to "stay put" (keep the last
    snapshot, never flap to a blind guess).** `tools/usage_probe.py` validates
    the whole chain standalone.
@@ -61,17 +63,17 @@ never interrupted.
    environment.
 4. **Sessions survive an account switch.** A transcript symlinked into the
    other account's `<dir>/projects/<munged-cwd>/` makes `--resume <sid>` work
-   under either account. (Not yet used — reserved for Phase 5.)
+   under either account. (Used by Phase 5.)
 
 ## What's built (direct mode / per-harness)
 
 - **Accounts registry** in `.clawd-harness.sessions.json` (`accounts`,
   `active_account`, `last_switch_at`). `default` = the machine's plain
-  `~/.claude` login, always present, empty config dir → sessions spawn
-  exactly as before accounts existed.
-- **Sign-in ceremony in the harness UI**: the accounts panel (foot of the
-  projects rung) → name an account → `{type:"accountAdd"}` → the harness
-  creates the dir + symlinks and spawns a **normal claude session** in the
+  `~/.claude` login, added when the roster is empty (it can be removed), empty
+  config dir → sessions spawn exactly as before accounts existed.
+- **Sign-in ceremony in the harness UI**: the 🧠 accounts panel →
+  "sign in · add sub" (no name to type; the folder label is picked for you) →
+  `{type:"accountAdd"}` → the harness creates the dir + symlinks and spawns a **normal claude session** in the
   self project with `CLAUDE_CONFIG_DIR` pointed at it; the browser is
   deep-linked into its terminal, where you complete the OAuth login. The
   poller notices credentials appear (~15s) and flips the account to ready —
@@ -82,17 +84,17 @@ never interrupted.
   same dir, and the transcript tailer globs under it.
 - **Usage polling**: every ~15s tick the poller checks pending accounts for
   first credentials and refreshes ready accounts' usage every `USAGE_TTL`
-  (600s default); snapshots persist so bars render instantly after a restart.
+  (180s default); snapshots persist so bars render instantly after a restart.
   `{type:"accountsRefresh"}` forces a poll.
 - **Local switch rule** (`SUB_AUTOSWITCH=1` default): switch the ACTIVE
   account to the one `_route_key` ranks best — among **cool** accounts
   (< `SUB_HOT` 97%), the soonest weekly reset wins; headroom is the
   tie-break/fallback. A reset-driven switch needs only the `SUB_DEBOUNCE`
   (2h) since reset order is stable; a headroom-fallback switch also needs
-  `SUB_HYSTERESIS` (20 pts). The active account being exhausted (target with
-  room) bypasses the debounce (no loyalty to a dead account). Only ever
-  affects NEW spawns;
-  running sessions finish on their old account. Manual override:
+  `SUB_HYSTERESIS` (20 pts). The active account being hot (≥ `SUB_HOT`), walled,
+  or unable to run the model bypasses the debounce when the target is cool and
+  can. This rule only affects NEW spawns; running sessions move by Phase 5's
+  rules. Manual override:
   `{type:"accountUse", name}` or the panel's `use` button.
 - **Model-capability gate** (`SUB_REQUIRE_FABLE=1` default, 2026-08-09): a pool
   whose plan **can't do fable** is skipped by every routing decision no matter
@@ -208,8 +210,9 @@ treats an incapable account like a hot one: idle sessions evacuate to `best`.
 Idle-only, behind the same background-work veto as every other optional move —
 a wrong-plan session is worth a respawn, an in-flight turn or a live background
 shell is not. A plan change convicts a *whole pool at once*, which makes this
-the one trigger that can fire on every session simultaneously, so it's staged
-`SUB_CAP_EVAC_BATCH` (4) per sweep rather than respawning the herd.
+the one trigger that can fire on every session simultaneously, so it's staged:
+at most `SUB_CAP_EVAC_BATCH` (4) per sweep, and never more than
+`SUB_HANDOFF_BATCH` (2) moves per sweep for all reasons together.
 
 **In the UI** the account keeps its card on the 🧠 page — signed in, listed,
 manually selectable — drawn dashed and dimmed with the reason. Out of rotation
@@ -245,7 +248,7 @@ account (the session `account` field already flows).
 ### Phase 5 — mid-session handoff (BUILT)
 
 `maybe_handoff` runs after every Stop: if the session's plan is drained
-(≥ `SUB_EXHAUSTED` used — checked with a LIVE usage fetch, the 10-min poll is
+(≥ `SUB_EXHAUSTED` used — checked with a LIVE usage fetch, the 3-min poll is
 too slow for a dying window — or its login broke) and a better plan is ready,
 the session is respawned under it with `--resume`: transcript (+ subagents
 dir) symlinked into the target config dir (never clobbering), the session
@@ -254,7 +257,9 @@ object replaced under the SAME cid, viewers re-subscribed. A poller-driven
 another Stop (their last turn died on the limit screen). Per-session
 `HANDOFF_COOLDOWN` (600s) stops churn. This is the piece that makes the
 guarantee hold for LONG-LIVED sessions, not just fresh spawns: no session
-ever sits on a dead plan while another has headroom.
+ever sits on a dead plan while another has headroom. A session also moves at
+`SUB_HOT` (97%), before the wall, when a cool pool exists and it has no
+background work running.
 
 **Rebalance (2026-07-09):** the sweep also applies the reset-soonest spend
 policy to sessions already running — an IDLE session on a *healthy* pool is
@@ -272,9 +277,8 @@ use-it-or-lose-it priority.
 
 - **Undocumented endpoint** — may change or vanish. Everything degrades to
   "stay put"; if it breaks, check the claw-router repo for the fix first.
-- **Token refresh**: our 401→refresh path uses the account's refresh token
-  but never writes the result back — Claude Code refreshes and persists its
-  own tokens; we only borrow read access. (Same behavior as claw-router.)
+- **Token refresh**: the harness never calls the token endpoint. The real CLI
+  renews and saves its own tokens; we only read them.
 - **macOS Keychain**: the first `security find-generic-password` per account
   item may prompt — click **Always Allow** once per account on each Mac.
   Linux needs nothing (`.credentials.json`).

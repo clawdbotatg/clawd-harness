@@ -24,8 +24,8 @@ GET ws://<host>:8787/ws?t=<TOKEN>      (HTTP/1.1 WebSocket upgrade)
 - The page at `/` loads without a token; it just can't open `/ws` without one.
 - **Loopback bind = no token, but same-origin only.** On the default
   `127.0.0.1` bind the token is skipped (only local processes can reach the
-  port), so the browser-facing routes — the `/ws` upgrade and every `POST` —
-  instead require that a present `Origin` header match the request's `Host`,
+  port), so every route — all `GET`s, the `/ws` upgrade and every `POST` —
+  instead requires that a present `Origin` header match the request's `Host`,
   and that `Host` be a loopback name. A cross-site page (any origin, including
   https) trying to open `ws://127.0.0.1:8787/ws` gets 403; DNS-rebinding hosts
   get 403. Non-browser clients (the fleet worker, `bin/`, curl) send no
@@ -57,9 +57,11 @@ events, not from scraping the terminal.
 - A client is subscribed to **at most one session at a time**, tracked server-side
   as `client.cid`. `{type:"subscribe", cid}` switches it.
 - **Per-subscription** streams (only the subscribed client gets these): binary PTY
-  bytes, `hello`, `transcript`.
+  bytes, `hello`, `transcript`, `ttySize`, `tldr`, `say` (and `peekPty`, to a
+  client that is `peek`ing).
 - **Broadcast** streams (every connected client gets these): `projects`,
-  `sessions`, `hook`, `exit`, `reload`, `restart`, `irons`, `todos`.
+  `sessions`, `accounts`, `closed`, `hook`, `exit`, `reload`, `restart`,
+  `irons`, `todos`.
 
 ➡ For the fleet, this means: to let two phones watch two different sessions on the
 same machine, the proxy worker opens **one harness WS connection per remote
@@ -72,21 +74,21 @@ viewer** (each with its own `client.cid`).
 | `type` | Fields | Effect |
 |---|---|---|
 | `subscribe` | `cid` | Attach to that session's live stream. Server immediately sends a `hello`, then a ring-buffer byte snapshot, then replays recent `transcript` history (see "On `subscribe`" below, incl. the unknown-cid error reply). |
-| `list` | — | Server replies with `projects`, `sessions`, then `irons` and `todos` snapshots. |
+| `list` | — | Server replies with `projects`, `sessions`, then `irons`, `todos` and `closed` snapshots. |
 | `todo` | `iron`, `op`, `text?`, `id?`, `ids?`, `key?` | ☑ ONE op on one iron's shared to-do list (`op` = `add` text · `done`/`undone`/`rm` by `id` (an exact item id, else a unique substring of its text) · `clear` (drop done items) · `order` ids (open items, top first)). Item-level on purpose: nothing ever writes the whole list, so two devices and a session never clobber each other. `key` = the projectKey/pid the item came from (the open session's project; `""` from the iron page). The `todos` broadcast is the ack; a refused op (unknown iron, empty text, full list) answers `{type:"error", error:"todo: …"}` to this client only. DIRECT mode only — in fleet mode the browser sends the same frame to the RELAY (the lists live there, like irons) and a session's `harness-todo` is forwarded by its harness to the relay's worker-token `POST /todo/agent`. Engine: `fleet/todo_store.py` (both modes). |
 | `skillsLib` | — | 📚 skill library (DIRECT mode only — in fleet mode the browser sends this to the relay itself, not through a machine): the harness proxies to the relay's worker-token HTTP (`/skills/lib`, config from env / `fleet/fleet.env`) and replies (this client only) `{type:"skillsLib", skills:[{name, description, body}], error?}` — the user-written skill files stored on the relay, `body` the full SKILL.md text a tap pastes into the session. The library is deliberately decoupled from `~/.claude/skills` on any machine. Unconfigured/unreachable relay → empty list + explanatory `error`. `docs/fleet/SKILLS.md`. |
-| `skillsRm` | `name` | 📚 ✕ (direct mode; same proxy): remove one skill from the library — trashed relay-side (`.clawd-fleet.skills/.trash/`), so recoverable by an admin — then replies the same fresh `skillsLib` frame. |
+| `skillsRm` | `name` | 📚 (direct mode; same proxy; no button sends this today): remove one skill from the library — trashed relay-side (`.clawd-fleet.skills/.trash/`), so recoverable by an admin — then replies the same fresh `skillsLib` frame. |
 | `new` | `pid`, `account?`, `engine?`, `resume?`, `title?` | Create a session in project `pid`, spawned under the ACTIVE subscription account (or the named `account` override). Server replies `{type:"focus", cid}` with the new id, and broadcasts `sessions`. `engine` picks the agent CLI — `"claude"` (default, and what an omitted field means) `"codex"`, or `"qwen"` / `"qwen-write"` (🏠 the claude CLI pointed at a local llama-server; `qwen` is read-only tools, `qwen-write` is every tool with no permission prompts; no session text leaves the box — no namer, TLDR, 🔍 or autopilot); an unknown value falls back to claude. A non-claude engine ignores `account`: only claude participates in the subscription router. See docs/CODEX-ENGINE.md. `resume` = an engine session id to reopen (`claude --resume <id>`, or a codex rollout id) — the way back for a session whose tab was closed; if its transcript is gone the session starts fresh (logged). `title` seeds the tab name until the namer runs. |
-| `accountAdd` | `name` | Register a new subscription account (config dir under `~/.clawd-accounts/<name>` + settings symlinks) and spawn its **sign-in session** — a normal claude in the self project under that `CLAUDE_CONFIG_DIR`, where the user completes the OAuth login. Replies `{type:"focus", cid}` for the sign-in session; broadcasts `accounts`. Re-invoking on a still-pending account opens another sign-in session; a no-op on a ready one. |
-| `accountUse` | `name` | Flip which account NEW sessions spawn under (manual switch; running sessions untouched). Refused for a pending account. Broadcasts `accounts`. |
-| `accountRemove` | `name` | Drop an account from the routing roster. Logs nothing out (config dir + Keychain credential stay; running sessions keep their recorded dir). Refused when it would leave no ready account; removing the ACTIVE account re-routes new spawns to the most headroom. `default` stays removed (it's only re-injected on an empty roster; `accountAdd` with name `default` re-adopts it, sans ceremony). Broadcasts `accounts`. |
+| `accountAdd` | `name?` | Register a new subscription account (config dir under `~/.clawd-accounts/<name>` + settings symlinks) and spawn its **sign-in session** — a normal claude in the self project under that `CLAUDE_CONFIG_DIR`, where the user completes the OAuth login. Replies `{type:"focus", cid}` for the sign-in session; broadcasts `accounts`. Re-invoking on a still-pending account opens another sign-in session; a ready but broken login gets a new sign-in; a no-op on a healthy or token account. Blank `name` = the first free `sub<N>`. |
+| `accountUse` | `name` | Flip which account NEW sessions spawn under (manual switch; running sessions untouched). Refused for a pending or broken account. Broadcasts `accounts`. |
+| `accountRemove` | `name` | Drop an account from the routing roster. Logs nothing out (config dir + Keychain credential stay; running sessions keep their recorded dir). Refused when it would leave no ready account; removing the ACTIVE account re-routes new spawns to the pool the router ranks best (`_route_key`). `default` stays removed (it's only re-injected on an empty roster; `accountAdd` with name `default` re-adopts it, sans ceremony). Broadcasts `accounts`. |
 | `accountsRefresh` | — | Poll every account's usage now (instead of waiting out the TTL). Broadcasts `accounts` on change. |
 | `close` | `cid` | Kill that session (SIGTERM) and detach viewers. Files on disk untouched. |
 | `fork` | `cid` | ⑂ Fork a LIVE session: a new session in the same project continuing `cid`'s conversation under its OWN engine id (`claude --resume <id> --fork-session`; the source keeps running, untouched). Replies `{type:"focus", cid}` like `new`. Refused — `{type:"error", cid, fork: cid, error}` (`fork` names the source so a client can land back on it) — for codex sessions, sign-in ceremonies, a session with no conversation yet, or an unknown cid. |
 | `reopen` | `cid` | 🗃️ Bring back a CLOSED session by its history row (`closed` frame): a new session in the same project running the engine's resume of the old conversation (`create_session(resume=…)`). Replies `{type:"focus", cid}` like `new`, and re-broadcasts `closed` without the row. If the row's project is gone: `{type:"error", cid, error}` and the row stays. |
 | `closedForget` | `cid?` | 🗃️ Drop one history row (or every row when `cid` is omitted). Broadcasts `closed`. |
 | `wrap` | `cid`, `text?`, `via?`, `kill?` | 📑 Arm the session to close ITSELF and deliver the wrap prompt (`text`, else the server's `WRAP_PROMPT`; a literal `{file}` in either becomes this wrap's `HANDOFF-<stamp>.md`: write the handoff to that LOCAL file at the repo root — one new file per wrap, older ones stay readable — the arm lists `HANDOFF-*.md` in the checkout's `.git/info/exclude`, it is never committed or pushed — commit/push any real work, run `harness-close`, end with a TLDR). The arm lasts `WRAP_TURNS` (2) Stops / `WRAP_TTL_S` (30 min); a sign-in or autopilot session can't be armed → `{type:"error", cid, error:"wrap: …"}`. The session's `harness-close` (bin/, URL in its `HARNESS_CLOSE_URL`) POSTs `/self/close?t&cid` — refused unless armed (403), or on a ceremony/autopilot session (409); a dirty git worktree no longer refuses (2026-09-11) — the close is accepted and the porcelain lines are appended to the reply as a note (untracked root `HANDOFF-*.md` files — and a pre-09-15 `HANDOFF.md` — are never listed); accepted (200) = `wrapClosing`, the close happens at the next Stop (grace 20 s) with history `reason:"wrapped"`. The harness never force-closes: no call → the arm lapses, the tab stays. `kill:true` = the 🔫 chip: same arm + self-close, the session's meta carries `wrapKill`, the 🗃️ row's reason is `killed`. |
-| `emojiReroll` | `pid`, `taken?` | 🎲 Pick a new emoji badge for a project, avoiding the ones in `taken`. Broadcasts `projects`. |
+| `emojiReroll` | `pid`, `taken?` | 🎲 Pick a new emoji badge for a project, avoiding the ones in `taken`. Marks the project for the next emoji sweep (`projects` is broadcast when the badge changes); ignored if its badge is not in `taken` or it was re-rolled in the last 10 min (`EMOJI_REROLL_S`). |
 | `wrapCancel` | `cid` | 📑 Disarm (and defuse an accepted close). Broadcasts `sessions`. |
 | `stask` | `cid`, `op`, `id?`, `lev?`, `text?` | ☰ One op on a session's OWN task list (`op`: `done` / `undone` / `rm` / `lev` with `lev:"hi"|"lo"` / `clear` / `add` with `text`). The list lives on the session, on its box; the session writes the same list with `bin/harness-tasks` (`HARNESS_TASKS_URL` → `/self/tasks?t&cid`). Broadcasts `sessions` (the row's `tasks`); a refused op → `{type:"error", error:"tasks: …"}`. Plain JSON, so the fleet worker/relay carry it untouched. |
 | `check` | `cid`, `via?` | 🔍 Double-check: the OTHER engine reviews this session's work (codex for a claude session, claude for a codex one). The server arms the session (`checkArmed`, volatile, `CHECK_TTL_S` = 30 min), lists `REVIEW-*.md` in the checkout's `.git/info/exclude` (never committed, like `HANDOFF-*.md`; one `REVIEW-<stamp>.md` per review), and types the brief prompt (`CHECK_BRIEF_PROMPT`: what it did, where, what it verified, what it's unsure of, what's uncommitted — one turn, no code changes). The first Stop AFTER that prompt was submitted (a tap mid-turn waits; the arm remembers `promptCount`) spawns a reviewer session in the same project via `new`'s path with `check_of` = this cid, waits for its TUI (`CHECK_READY_S`), and types `CHECK_REVIEW_PROMPT`: read the brief as CLAIMS, the truth is `git diff <head_at_spawn>..HEAD` (every session records its HEAD at spawn; a pre-feature row falls back to commits since `created`) + the working tree, run the repo's tests, never edit, tag every issue critical/major/minor/nit and end with the list, a 3-line TLDR and a last line `SEVERITY: <worst|clean> critical=N major=N minor=N nit=N`. Pass 2+ also names the earlier review files and says not to re-raise them unless critical/major. The reviewer's first Stop closes the loop (`_check_back_on_stop` → `check_back`): the harness appends the reviewer's final message to the review file under `## Review by <engine>` and types `CHECK_ACT_PROMPT` into the SOURCE — read the findings, think critically, fix what's right, say why not for the rest, don't commit the file. The verdict's severity (`parse_severity`) is appended to the SOURCE's durable `check_log` (sessions `checkLog`) and picks the prompt: critical/major/unparsed → `CHECK_ACT_PROMPT`; minor/nit only → `CHECK_ACT_LOW_PROMPT` (fix the cheap ones, no further pass); clean → `CHECK_ACT_CLEAN_PROMPT`. The reviewer row's `check_file`/`check_pending` are registry fields so a restart in between still hands back; its `desc` then reads "reviewed → findings sent back to …", and once the source has been prompted the reviewer closes itself (🗃️ reason `reviewed`; a reviewer whose source is gone stays open). No direct reply on success — the source's `sessions` row shows `checkArmed`, the reviewer arrives in a later `sessions` frame with `checkOf`. Refused → `{type:"error", cid, check: cid, error:"can't double-check: …"}` (`check` names the source so a client can stay put) for a sign-in ceremony, a session with no conversation yet, codex not signed in, a private (`qwen`) session, or an unknown cid. The source keeps running untouched. |
@@ -111,12 +113,12 @@ viewer** (each with its own `client.cid`).
 | `ironOrder` | `ids` | Persist a drag-reorder of the irons list: `ids` (top first) becomes the priority order — each named iron's `rank` is set to its index. Unknown ids skipped; irons the list missed keep their old rank. The `irons` broadcast always arrives rank-sorted (a new iron is created at the top — smallest rank); an identical order is a quiet no-op. **Direct mode only** — fleet order is simply the array order of the relay `prefs` frame's `irons` field. |
 | `ironDescribe` | `id`, `context` | **Stateless LLM call, both modes** (unlike the `iron*` ops above): derive an iron's one-line description from `context` (the browser-built summary of the iron's title, member projects and session titles, ≤6000 chars). Threaded; replies to the sender only with `{type:"ironDesc", id, desc}` — `desc` is `null` when naming is unconfigured / the call failed (the client keeps what it had). Runs on `IRON_DESC_MODEL` (default `claude-haiku-4.5`), falling back to `BANKR_MODEL` if that id isn't on the gateway. The *browser* stores the result (relay `prefs` push in fleet, `ironUpdate` here) and throttles re-asks (hourly, or on membership change, only while an iron surface is on screen) — the harness holds no iron state for this in fleet mode. |
 | `input` | `data`, `cid?` | Raw keystrokes → PTY. `data` is a UTF-8 string (incl. escape seqs for TUI menus). Falls back to `client.cid` if `cid` omitted. |
-| `send` | `text`, `cid?`, `via?` | High-level: type `text`, wait for the paste to settle, then submit `\r`. Use this to "send a message/prompt". Optional `via` tags the send's origin (`"quick"` = a quick-prompt chip tap) for the server's prompt log; omitted = typed. Optional `id`: the server answers the sender `{type:"sendAck", id, cid}` the moment the frame arrives (before delivery into the CLI), or `{type:"sendAck", id, error:"no session"}` when the session is unknown — the page's "✓ on <machine>" / "not delivered" marker. |
+| `send` | `text`, `cid?`, `via?`, `id?` | High-level: type `text`, wait for the paste to settle, then submit `\r`. Use this to "send a message/prompt". Optional `via` tags the send's origin (`"quick"` = a quick-prompt chip tap) for the server's prompt log; omitted = typed. Optional `id`: the server answers the sender `{type:"sendAck", id, cid}` the moment the frame arrives (before delivery into the CLI), or `{type:"sendAck", id, error:"no session"}` when the session is unknown — the page's "✓ on <machine>" / "not delivered" marker. |
 | `resize` | `cols`, `rows`, `cid?`, `claim?` | A size CLAIM, not a command — one PTY serves many differently-sized viewers, so the server sizes it to a single OWNER. `claim:true` (a deliberate act on that device: opening the tty view, resizing the window) takes ownership; without it the size only applies if the sender already owns the PTY (or nobody does). `input`/`send` from a sized viewer also takes ownership (you drive it, it fits you). `cols`/`rows` of `0` releases the claim (viewer left the tty view / went hidden) — ownership falls back to the most recently sized remaining viewer. Applied changes broadcast `ttySize`. Pre-policy servers treat every frame as an unconditional resize, so old/new mixes degrade to the last-write-wins behavior. |
 | `restart` | `reason?`, `force?` | Request a graceful self-restart. Fires once nothing is **mid-turn** — a genuinely busy turn or live background work; a session merely `waiting` on an interactive prompt is parked on a human and does NOT hold it. `force:true` (the banner's **restart now**) fires immediately, cutting in-flight turns. A pending restart also self-fires after `RESTART_MAX_WAIT` (20 min). |
 | `restartCancel` | — | Cancel a pending restart. |
 | `ping` | `id?` | Liveness probe. Server immediately replies `{type:"pong", id}` (echoing `id`). Lets a client prove the *full* path is live (in fleet: browser→relay→worker→harness and back over the e2e channel) before deciding whether to repaint in place vs. tear down + re-subscribe. A pre-`pong` harness just ignores it — the prober falls back to reconnect on timeout, so it's backward-safe. |
-| `search` | `q`, `scope?`, `limit?`, `id?` | **Controller read query.** Bounded server-side search over live sessions — meta fields (title/desc/tab/digest/blocked_on/lastAnswer; zero I/O) and/or the tail of each session's transcript (`scope`: `meta` \| `transcript` \| `all`, default `all`). Replies `{type:"searchResult", id, q, matches:[{cid,pid,title,lastActive,where,snippet}], scanned, truncated}` **to the sender only**, computed on a worker thread. Hard bounds: `limit` clamped to 40, ≤3 transcript hits/session (newest first), 160-char snippets, last 2MB of each transcript, 5s wall budget (→ `truncated:true`). Sessions scanned most-recently-active first. |
+| `search` | `q`, `scope?`, `limit?`, `id?` | **Controller read query.** Bounded server-side search over live sessions — meta fields (title/desc/tab/digest/blocked_on/test_hint/lastAnswer; zero I/O) and/or the tail of each session's transcript (`scope`: `meta` \| `transcript` \| `all`, default `all`). Replies `{type:"searchResult", id, q, matches:[{cid,pid,title,lastActive,where,snippet}], scanned, truncated}` **to the sender only**, computed on a worker thread. Hard bounds: `limit` clamped to 40, ≤3 transcript hits/session (newest first), 160-char snippets, last 2MB of each transcript, 5s wall budget (→ `truncated:true`). Sessions scanned most-recently-active first. |
 | `transcriptTail` | `cid`, `n?`, `chars?`, `id?` | **Controller read query.** Last `n` slim transcript events for one session (same `event` shape as `transcript` frames), every text field truncated to `chars`. Replies `{type:"transcriptTailResult", id, cid, events:[...]}` to the sender only; unknown cid → same frame with `error`. Clamps: `n`≤50, `chars`≤2000, whole reply ≤16KB (oldest events dropped). |
 | `screen` | `cid`, `chars?`, `id?` | **Controller read query.** De-ANSI'd tail of the session's live terminal (ring buffer) — what a human sees right now; the way to read TUI dialogs (trust prompts, menus) that never reach the transcript. Replies `{type:"screenResult", id, cid, text, cols, rows}` to the sender only. `chars` clamped to 4000. |
 
@@ -162,7 +164,7 @@ resolve; degrades, doesn't break.
   "qwen":<{engine,model,ctx}|null>, // 🏠 a local model answering on this box (QWEN_URL); null = no qwen button
   "watch":[{name,status,pct,windows,org,checkedAt,error}] }  // CLAUDE_WATCH_<NAME> tokens: usage shown, never routed to
 { "type":"irons", "irons":[{ "id","title","desc","tags":[..], "pids":[..], "created", "rank" }...] }  // rank-sorted: list order = priority (see ironOrder)
-{ "type":"closed", "closed":[{cid,engine,pid,project,session_id,title,desc,account,prompt_count,first_prompt,created,last_active,closed_at,reason,last_answer,resumable}] }   // 🗃️ closed-session history, newest first (every `close`, capped at CLOSED_MAX, persisted); on `list` and on every change. `reason`: "closed" | "project gone" | "wrapped" (📑 closed itself; `last_answer` = its TLDR, ≤280 chars). `resumable`=false = no conversation to resume (reopen starts fresh).
+{ "type":"closed", "closed":[{cid,engine,pid,project,session_id,title,desc,account,prompt_count,first_prompt,created,last_active,closed_at,reason,last_answer,resumable}] }   // 🗃️ closed-session history, newest first (every `close`, capped at CLOSED_MAX, persisted); on `list` and on every change. `reason`: "closed" | "project gone" | "wrapped" (📑 closed itself; `last_answer` = its TLDR, ≤280 chars) | "killed" (🔫 the same, from a kill) | "reviewed" (🔍 a reviewer closed after handing back its findings). `resumable`=false = no conversation to resume (reopen starts fresh).
 { "type":"todos", ... }   // 🔥 iron to-do lists
 { "type":"skillsLib", "skills":[{ "name","description","body" }...], "error"? }  // NOT on connect: the reply to skillsLib/skillsRm (this client only) — 📚 library picker
 // + a restart-state frame if a restart is already pending
@@ -209,12 +211,13 @@ no-op that would leave the previous session's stream flowing (that's how
                                                        // tightened post-Stop pass; text="" on a new prompt = blank it.
                                                        // Also sent once on subscribe when a summary exists.
 { "type":"focus", "cid" }                              // reply to a "new" you sent
+{ "type":"error", "error", "cid"?, "fork"?, "check"? }  // to the sender: a frame was refused (`fork` / `check` = the source cid)
 { "type":"exit", "cid" }                               // the claude process for cid exited
 { "type":"ttySize", "cid", "cols":int, "rows":int }    // to that session's subscribers: the PTY was re-sized to a viewer's claim (see `resize`)
 { "type":"peekPty", "cid", "d":"<base64 PTY bytes>" }   // 🔍 to a `peek`ing client only: the peeked session's terminal stream (see `peek`)
 { "type":"projects", "projects":[...] }                // re-broadcast on any project change (no `boot`)
 { "type":"sessions", "sessions":[...], "current" }     // re-broadcast on any session change
-{ "type":"accounts", "accounts":[...], "active", "auto", "best", "codex" }  // subscription logins/usage/active changed
+{ "type":"accounts", "accounts":[...], "active", "auto", "best", "codex", "qwen", "watch" }  // subscription logins/usage/active changed
 { "type":"reload" }                                    // index.html changed on disk → browser should reload
 { "type":"restart", "pending":bool, "reason", "busy":int,        // restart state (banner)
   "waitedFor":float, "maxWait":float,                            // seconds pending / ceiling
@@ -236,7 +239,7 @@ no-op that would leave the previous session's stream flowing (that's how
 ```jsonc
 { "type":"searchResult", "id", "q", "matches":[
     { "cid", "pid", "title", "lastActive":float,
-      "where":"title|desc|tab|digest|blocked_on|lastAnswer|transcript",
+      "where":"title|desc|tab|digest|blocked_on|test_hint|lastAnswer|transcript",
       "snippet":"…≤160 chars around the hit…" } ],
   "scanned":int, "truncated":bool }
 { "type":"transcriptTailResult", "id", "cid", "events":[<event>...] }   // or { …, "error" }
@@ -296,11 +299,14 @@ item = { "id":"8 hex", "text":"≤300 cp", "done":bool, "created":float, "doneAt
   // consumers fall back to lastActive, which every hook bumps incl. restart resumes)
   "tool":<str|null>, "status":"blocked|working|background|idle", "bg":"shell|agent|", "digest":str,
   "blocked_on":str, "lastAnswer":str, "sessionId", "promptCount":int,
-  "lastActive":float, "created":float, "alive":bool, "account":str,
+  "firstPrompt":str, "origin":str,   // 📍 the first prompt (≤500 chars) and its AI one-liner
+  "model":str, "ctxTokens":int, "ctxWindow":int,   // ctxWindow 0 = unknown
+  "loginCta":{name,org,reason,pct}|null,           // see below
+  "lastActive":float, "promptedAt":float, "created":float, "alive":bool, "account":str,
   "pinned":float, "burner":float, "wrapKill":bool, "testHint":str, "engine":"claude|codex|qwen|qwen-write",
   "autopilot":bool, "pilotStatus":str, "pilotRounds":int,
   "wrapArmed":bool, "wrapClosing":bool, "checkArmed":bool, "checkOf":str,
-  "checkLog":[{"worst":str, "counts":{"critical":n,"major":n,"minor":n,"nit":n}}],
+  "checkLog":[{"n":int, "worst":str, "counts":{"critical":n,"major":n,"minor":n,"nit":n}}],
   "tasks":{"hi":n, "lo":n, "done":n, "at":float, "items":[{"id","text","lev":"hi|lo","done":bool}]} }
   // ☰ tasks = the session's own task list: open high / open low / done counts, when it last
   // changed (0 = never), and the items (open high, open low, done; at most 40)
@@ -309,7 +315,7 @@ item = { "id":"8 hex", "text":"≤300 cp", "done":bool, "created":float, "doneAt
   // 🔍 checkArmed = writing its brief; a reviewer spawns at its next Stop (see `check`);
   // checkOf = on a reviewer session, the cid of the session it double-checks ("" otherwise)
   // checkLog = 🔍 severity gauge: the last 8 review passes of THIS session's work, oldest first;
-  //   worst = critical|major|minor|nit|clean|"" (unparsed). Newest with no critical/major = stop checking
+  //   n = pass number; worst = critical|major|minor|nit|clean|"" (unparsed). Newest with no critical/major = stop checking
   // pinned = epoch when the session was 📌 parked on the pin board (see the `pin`
   // op); 0.0 = not pinned. Pinned sessions stay fully alive/promptable.
   // engine = which agent CLI drives it. Absent on pre-2026-08 rows/clients —
@@ -389,12 +395,13 @@ item = { "id":"8 hex", "text":"≤300 cp", "done":bool, "created":float, "doneAt
 
 ### accountMeta
 ```jsonc
-{ "name", "email", "status":"ready|pending", "active":bool,
+{ "name", "email", "status":"ready|pending|needs-login", "active":bool,
+  "orgUuid":str, "orgName":str, "tier":str, "token":bool,   // token = a setup-token account (no sign-in)
   "fable":<bool|null>, "routable":bool,
   "usagePct":<float|null>, "headroom":<float|null>,
   "windows":[{ "key", "label", "used":float, "resets":<iso|null> }...],
   "checkedAt":<float|null>, "walledUntil":<float>,
-  "wallKind":"session|weekly|", "error":str,
+  "wallKind":"session|weekly|", "wallModel":str, "error":str,
   "loginExpiresAt":<float|null>, "configDir":str }
 ```
 - `loginExpiresAt` = the login's refresh-token family horizon (epoch seconds,
@@ -412,8 +419,9 @@ item = { "id":"8 hex", "text":"≤300 cp", "done":bool, "created":float, "doneAt
   when inactive). The router excludes every login sharing that organization
   until the matching 5h/session or weekly reset even if the undocumented usage
   endpoint still reports a low percentage. `wallKind` names that reset class.
-  `wallModel` = `"fable"` when only that model's window was full (the pool
-  still takes other models' sessions), `""` = the whole pool.
+  `wallModel` = one model family (e.g. `"fable"`) when only that model's window
+  was full, or no window was full and the CLI's message named that model (the
+  pool still takes other models' sessions), `""` = the whole pool.
 - `fable` = does this plan carry Fable? `true`/`false` from the usage payload's
   scoped weekly window, **`null` = not known yet** (never had a good reading) —
   consumers must treat `null` as "yes", never as "no". `routable:false` = the

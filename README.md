@@ -37,20 +37,15 @@ you'd run in a terminal.
 
 ## What you get
 
-Two views, switched with the header button (one at a time):
+One view of a session, on desktop and phone:
 
 - **Terminal** — a live, faithful xterm.js mirror of the session, token-by-token.
-  Auto-scrolls to the bottom on new output. Defaults on desktop.
+  Auto-scrolls to the bottom on new output.
   - A **key bar** (`esc ↑ ↓ ← → ⏎ ⇥ ⌃C`) sends raw escape sequences straight to
     the PTY, so you can drive TUI menus (e.g. `/model`) from the web UI — even on
     touch, where the terminal itself is read-only.
-- **Transcript** — the same conversation as clean, structured bubbles parsed from
-  the session JSONL: `user`/`assistant` (markdown-rendered), tool calls,
-  collapsible tool results, slash-command chips, and system notes. History is
-  replayed on connect so it's never empty. Defaults on mobile (native scrolling,
-  no xterm touch quirks).
 
-Shared across both:
+Around it:
 
 - **📑 doc = wrap up** — a quick-chip on the composer. The session writes
   its handoff to a local `HANDOFF-<stamp>.md` (git-excluded, never committed),
@@ -92,6 +87,58 @@ bypass-permissions — **don't do that beyond a trusted network.**
 Env knobs: `PORT` (8787), `BIND` (127.0.0.1), `WORKDIR` (cwd — where claude runs),
 `CLAUDE_BIN`, `COLS`/`ROWS` (120×34), `SEND_SETTLE` (1.5), `CONSOLE_TOKEN`.
 
+Less common ones, all read by `server.py` (feature docs cover the rest):
+
+| var | default | what |
+|---|---|---|
+| `API_TEE_TIMEOUT` | `600` | s, timeout on the upstream API connection |
+| `AUTO_PULL_INTERVAL` | `300` | s between self-update pulls (plus jitter) |
+| `AUTO_TLDR` | `1` | 0 = no automatic TLDR request after a long reply |
+| `AUTO_TLDR_DELAY` | `3` | s to wait before sending it |
+| `AUTO_TLDR_JUDGE` | `1` | 0 = skip the cheap model that can veto it |
+| `AUTO_TLDR_JUDGE_MAX` | `800` | chars; longer replies skip the judge |
+| `AUTO_TLDR_LONG` | `900` | chars; a one-paragraph reply this long gets one |
+| `AUTO_TLDR_MIN` | `350` | chars; shorter replies never get one |
+| `AUTO_TLDR_TEXT` | "TLDR, use simple plain english…" | the text it sends |
+| `BOOT_SEND_WAIT` | `25` | s a send waits for a just-woken session's TUI |
+| `BOOT_STAGGER_S` | `1.5` | s between session starts at boot |
+| `BOUNCE_COOLDOWN` | `60` | s between bounce rescues of one session |
+| `BOUNCE_SETTLE` | `3` | s without a hook before a prompt counts as bounced |
+| `CODEX_BIN` | `codex` | codex command |
+| `CUSTODY_RECLAIM_TIMEOUT` | `420` | s allowed for one `cont reclaim` |
+| `DEEPGRAM_MODEL` | `nova-3` | dictation model |
+| `EMOJI_MIN_FILES` | `3` | tracked files a repo needs before it gets a badge… |
+| `EMOJI_MIN_README` | `120` | …or README length that also qualifies |
+| `EMOJI_REFRESH_S` | `604800` | s between badge refreshes (7 d) |
+| `EMOJI_REROLL_S` | `600` | s between collision re-rolls per project |
+| `EMOJI_RETRY_S` | `1800` | s before retrying a failed or too-new project |
+| `EMOJI_SCAN_EVERY` | `60` | s between badge sweeps |
+| `ERROR_LINGER` | `45` | s a failed clone/create stays on screen |
+| `EXTERNAL_SYNC` | `1` | 0 = don't sync an external fork at spawn |
+| `EXTERNAL_SYNC_TIMEOUT` | `25` | s allowed for that sync |
+| `FABLE_PROBE_MODEL` | `claude-fable-5-2` | model for a token account's Fable probe |
+| `LOCAL_SCAN_EVERY` | `5` | s between "is the local folder there" checks |
+| `PILOT_CTX` | `7000` | transcript chars the autopilot reads |
+| `PILOT_DELAY` | `4` | s after a Stop before the autopilot acts |
+| `PROBE_MODEL` | `claude-haiku-4-5-20251001` | model for token usage probes |
+| `PROJECTS_DIR` | `projects/` | where project repos live |
+| `QWEN_MODEL` | `qwen4` | local model name |
+| `QWEN_STORE` | `~/.clawd-qwen` | config dir for local-model sessions |
+| `QWEN_TOOLS` | `Read,Glob,Grep` | tools a read-only qwen session gets |
+| `RESUME_GATE` | `1` | 0 = don't answer the CLI's resume menu |
+| `RESUME_GATE_WINDOW` | `120` | s after a resume to watch for that menu |
+| `RING_MAX` | `262144` | bytes of terminal replay kept per session |
+| `SEED_CHARS` | `12000` | max chars of transcript text seeded as scrollback |
+| `SUB_REFRESH_EXIT_GRACE` | `900` | s after a session exits before its login may be refreshed |
+| `SUB_ROUTE_SETTLE` | `2` | s to let a moved session's TUI paint before typing |
+| `SUB_ROUTE_WAIT` | `25` | s to wait for a moved session to be ready |
+| `USAGE_RL_TRUST` | `1800` | s a 429ing pool's last reading still counts |
+| `VM_CUSTODY_DIR` | `~/.config/cont/vm-accounts` | records of logins lent to VMs |
+| `WALL_RESET_GRACE` | `60` | s added after a limit's reset time |
+| `WALL_SESSION_FALLBACK` | `18000` | s a session wall lasts when the reset is unknown (5 h) |
+| `WALL_WEEKLY_FALLBACK` | `604800` | s a weekly wall lasts when the reset is unknown (7 d) |
+| `WRAP_GRACE_S` | `20` | s before an accepted self-close happens without a Stop |
+
 ### Phone / LAN
 
 With `BIND=0.0.0.0`, open `http://<lan-ip>:<port>/?t=<token>` on a phone on the
@@ -118,7 +165,7 @@ Browser (index.html)                         server.py (stdlib)
 ┌───────────────────────────┐                ┌──────────────────────────────────┐
 │ terminal view (xterm.js) ◄─┼── WS binary ───┤ PTY master ◄─► claude (no -p,     │
 │ key bar ───────────────────┼── WS json ────►│              --session-id <uuid>) │
-│ transcript view (bubbles)◄─┼── WS json ─────┤ tail <uuid>.jsonl → slim events   │
+│ prompt delivery check ◄────┼── WS json ─────┤ tail <uuid>.jsonl → slim events   │
 │ message box / image paste ─┼── WS / POST ──►│ /upload → file in workdir         │
 └───────────────────────────┘                │ hooks → POST /hook → turn signal  │
                                               │ serve index.html, /config         │
@@ -136,7 +183,7 @@ One WebSocket carries everything: **binary** frames are raw PTY bytes (→ xterm
   each transcript JSONL into slim structured events, serves the page, handles
   `/hook` and `/upload`, and injects the hooks config via `claude --settings`.
 - **`index.html`** — the whole UI, one page with hash routing: projects,
-  sessions, xterm terminal, key bar, transcript renderer, composer.
+  sessions, xterm terminal, key bar, composer.
 - **`daemon.sh`** — launchd install/uninstall/status/logs/restart.
 - **`fleet/`** — relay + per-machine worker: N harnesses from one phone
   (`fleet/CLAUDE.md`, `docs/fleet/`).

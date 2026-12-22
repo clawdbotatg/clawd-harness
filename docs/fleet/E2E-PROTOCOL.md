@@ -53,7 +53,7 @@ existing `webauthn.py` verifier.
 | Worker long-term identity | ECDSA P-256 / SHA-256 | verify (WebCrypto) | sign (`cryptography`) |
 | Ephemeral key agreement | ECDH P-256 | WebCrypto | `cryptography` |
 | Passkey (human factor) | WebAuthn (ES256) | navigator.credentials.get | verify (`webauthn.py`) |
-| Key derivation | HKDF-SHA256 | WebCrypto | `cryptography` |
+| Key derivation | HKDF-SHA256 | WebCrypto | stdlib (`hmac` + `hashlib`, in `e2e.py`) |
 | Record encryption | AES-256-GCM (128-bit tag) | WebCrypto | `cryptography` |
 | Hashing / transcript | SHA-256 | WebCrypto | `hashlib` |
 
@@ -94,8 +94,8 @@ fields (nonces, hashes) are still wrapped for uniformity.
 - **Pinning:** the mobile stores `IK_w.pub` per machine id in localStorage on
   first contact; mismatch on a later connect is a hard, loud failure.
 
-The mobile receives `IK_w.pub` (and the fingerprint) in the relay roster. It is
-*pinned*, not *trusted from the relay each time*: after first pin, a substituted
+The mobile receives `IK_w.pub` in the worker's ServerHello (`ik_w`, §4) and
+computes the fingerprint itself. The key is *pinned*, not *trusted from the relay each time*: after first pin, a substituted
 key is rejected.
 
 ## 4. Handshake
@@ -234,9 +234,9 @@ control frame into a PTY frame or vice-versa.
 ### Transport mapping
 Handshake messages (1–4) ride dedicated control types the relay already forwards
 by id without inspecting (`toMachine`/`reply`-style envelopes). Post-handshake
-`record`s are carried on the existing binary path (relay opcode `0x2`,
-`[len][id][record]`) in both directions, plus a JSON fallback
-`{type:"e2e", to|from, r:<base64url record>}` for environments without binary.
+`record`s travel as `{t:"e2e.rec", r:<base64url record>}` in the same envelopes,
+in both directions. The exception is PTY output (worker → mobile, kind `0x02`),
+which rides the binary path: relay opcode `0x2`, `[len][id][record]`.
 The relay logic is unchanged except for routing the new control types — see
 `docs/WS-PROTOCOL.md`.
 
@@ -250,9 +250,10 @@ The relay logic is unchanged except for routing the new control types — see
   `hard_deadline = established + MAX_TTL` (default 7 days — the passkey cadence:
   one fresh assertion per machine per week, matching the relay edge session and
   the browser's resume-material window; 24 h until 2026-09-05) is never extended.
-- On expiry the worker zeroizes the keys and refuses further records; the mobile
-  must run a fresh handshake (one new Face ID). The harness link for that viewer
-  is torn down.
+- On expiry the worker drops the session and refuses further records; the harness
+  link for that viewer is torn down. After an **idle** expiry the mobile resumes
+  silently (§7.1). Only past the hard deadline does it need a fresh handshake
+  (one new Face ID).
 - The worker opens / forwards to its local harness **only** for a viewer with a
   live session. No session ⇒ the worker does nothing (the core requirement).
 
@@ -287,6 +288,10 @@ TTL**:
   session ticket makes. A malicious relay still can't read it or derive keys (it only sees
   `resume_id`/`rn`); replaying a captured `resume_id` yields a session it has no
   keys for → DoS only, and forces the real mobile to re-auth.
+- **Known gap: resume does not re-check the passkey.** The entry holds no
+  credential id, so removing a credential from the passkeys file does not end
+  sessions it already opened. Revoking one means deleting the resume file too:
+  see DEPLOY.md → "Lost/stolen key".
 
 ### 7.2 Socket-flap resilience (the iOS Face-ID drop)
 

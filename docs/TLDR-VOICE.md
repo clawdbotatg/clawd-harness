@@ -181,7 +181,8 @@ claude (PTY)  ──ANTHROPIC_BASE_URL──▶  ApiTeeHandler :8791  ──HTTP
 
 Grep `~/Library/Logs/clawd-harness.log`:
 * `[tee <cid>] 200 main call NNNB → N chars of prose` — one per main call;
-  `(subagent, skipped)` / `(no tap)` tell you why nothing was summarized.
+  `subagent call … (skipped)` / `side call … (skipped)` tell you why nothing was
+  summarized (small side calls are not logged).
 * `[voice <cid>] on|off` and `[voice <cid>] say: …` — the flag and every
   spoken line. No `on` line after a subscribe = the client didn't send it.
 * `[restart] pending/all idle` next to a missing summary = the old wipe
@@ -213,7 +214,7 @@ Grep `~/Library/Logs/clawd-harness.log`:
 
 * Five chrome rows is the *usual*; the measurement handles 5/6. A multi-line
   TUI input box (typed directly on desktop) would be covered partially.
-* `TLDR_MIN` = 160 chars: shorter replies get no blue text (the voice reads
+* `TLDR_MIN` = 40 chars: shorter replies get no blue text (the voice reads
   them as is). Whether that's right is taste.
 * Two sessions editing index.html at once happened today; keep this work in
   one session.

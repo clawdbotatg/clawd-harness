@@ -5,7 +5,7 @@
 > ⚠️ **HISTORICAL — this plan is DONE.** The fleet lives in `fleet/` now, and the box
 > was since migrated **off scp to a git checkout** at `~/clawd-harness` (deploy = `git
 > pull` + restart). Anything below describing the box as a flat `~/clawd-fleet/` scp
-> copy (step 4) is the *old* state — see **`fleet/DEPLOY.md`** / **`fleet/RUNBOOK.md`**
+> copy (step 4) is the *old* state — see **`docs/fleet/DEPLOY.md`** / **`docs/fleet/RUNBOOK.md`**
 > for the current deploy.
 
 ## Goal

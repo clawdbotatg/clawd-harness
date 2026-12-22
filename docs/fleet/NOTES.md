@@ -254,7 +254,7 @@ The relay box also holds the **private skill library** (`.clawd-fleet.skills/`,
 gitignored; worker-token HTTP `/skills/manifest|get|lib|put`): user-written
 skill files, one list on every device. The UI's 📚 picker fetches it
 (`skillsLib` over the mobile socket; direct-mode harness proxies) and a tap
-**pastes the SKILL.md body** into the open session; ✕ → `skillsRm` → the
+**attaches the SKILL.md as a file** to your next message; ✕ → `skillsRm` → the
 store dir moves to `.trash/` (recoverable). Publish with `share/bin/skillput`.
 **Deliberately decoupled from machines** — nothing installs into
 `~/.claude/skills/`; the same-day sync that did was removed and

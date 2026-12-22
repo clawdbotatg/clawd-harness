@@ -993,14 +993,14 @@ user-facing overview; this file orients an agent working **on** the code.
 
 > **Multi-machine?** The fleet (relay/worker layer that drives N harnesses from
 > one phone via a public relay) now lives **in this repo** under **[`fleet/`](fleet/)**
-> — see **[`fleet/CLAUDE.md`](fleet/CLAUDE.md)**. It was folded in from the former
+> — see **[`fleet/CLAUDE.md`](../fleet/CLAUDE.md)**. It was folded in from the former
 > standalone `clawd-fleet` repo (now archived). The **boundary is preserved as a
 > code-discipline rule**: `fleet/` code must never import `server.py` or reach into
 > harness internals — the worker is just another WS client. The wire contract it
-> depends on is **[`docs/WS-PROTOCOL.md`](docs/WS-PROTOCOL.md)**; keep that doc in
+> depends on is **[`docs/WS-PROTOCOL.md`](WS-PROTOCOL.md)**; keep that doc in
 > sync if you change the WS protocol in `server.py`. Fleet deep docs:
-> **[`docs/fleet/`](docs/fleet/)**. **Adding a machine to the fleet?** Hand the new
-> box **[`docs/fleet/ADD-MACHINE.md`](docs/fleet/ADD-MACHINE.md)** — a self-contained
+> **[`docs/fleet/`](fleet/)**. **Adding a machine to the fleet?** Hand the new
+> box **[`docs/fleet/ADD-MACHINE.md`](fleet/ADD-MACHINE.md)** — a self-contained
 > checklist (harness + worker + the E2E `cryptography` dep and shared passkey file).
 >
 > **`index.html` is the single, *unified* UI** shared by both modes — mode-aware via
@@ -1386,9 +1386,9 @@ user-facing overview; this file orients an agent working **on** the code.
   keystrokes would garble it. The SessionStart wait is soft (a hook that
   never fires — e.g. a credential-less dir — must not cost the feature): it
   falls through to a fixed timer and types anyway.
-  Deep doc: [`docs/fleet/SUB-ROUTING.md`](docs/fleet/SUB-ROUTING.md); what the
+  Deep doc: [`docs/fleet/SUB-ROUTING.md`](fleet/SUB-ROUTING.md); what the
   accounts panel should display + mis-bound-login runbook:
-  [`docs/fleet/ACCOUNTS-PANEL.md`](docs/fleet/ACCOUNTS-PANEL.md) (key trap: one
+  [`docs/fleet/ACCOUNTS-PANEL.md`](fleet/ACCOUNTS-PANEL.md) (key trap: one
   email can hold seats in several orgs — the ORG is the usage pool); probe:
   `python3 tools/usage_probe.py [config_dir]`.
 - **Shared kit (`share/`)** (2026-08-16): repo-shipped skills + CLIs that every
@@ -1463,11 +1463,11 @@ user-facing overview; this file orients an agent working **on** the code.
   routed"): `codex app-server` answers `account/rateLimits/read` over JSON-RPC
   in ~0.5s, so unlike the rollout scrape this repo first assumed, the number is
   live. Multi-login codex routing is therefore *possible* and simply not built. Full design, what's verified, and
-  what still isn't: **[`docs/CODEX-ENGINE.md`](docs/CODEX-ENGINE.md)**.
+  what still isn't: **[`docs/CODEX-ENGINE.md`](CODEX-ENGINE.md)**.
 - **The PM (`controller/`)** — the AI middle manager. It is a **WS client like
   any other** (never imports `server.py`) with one tool surface,
   `controller/verbs.py`, shared by the MCP server and the in-process brain.
-  Deep doc: **[`docs/CONTROLLER.md`](docs/CONTROLLER.md)**. The trap to know:
+  Deep doc: **[`docs/CONTROLLER.md`](CONTROLLER.md)**. The trap to know:
   **a harness feature the verbs don't surface does not exist to the PM**, and one
   the *persona* (`controller/prompts/private.md`) doesn't mention won't get used
   even when the verb exists — codex shipped for a day reachable only from a
@@ -1491,7 +1491,7 @@ user-facing overview; this file orients an agent working **on** the code.
   github.com/clawdbotatg/gpt-voice `INTEGRATION.md`. **Full-duplex on device
   speakers needs OS-level echo cancellation a browser can't reach — the three
   build-out experiments (native iOS shell, native macOS companion, WASM AEC)
-  are specced as agent handoff docs in [`docs/voice/`](docs/voice/).**
+  are specced as agent handoff docs in [`docs/voice/`](voice/).**
 - **Hooks → turn signal:** injected via `claude --settings <generated>` →
   each hook `curl`s stdin to `POST /hook` → broadcasts `hook` events
   (Stop / UserPromptSubmit / Pre+PostToolUse / SessionStart+End). Drives the
@@ -1887,7 +1887,7 @@ user-facing overview; this file orients an agent working **on** the code.
   re-triggering the `hashchange` handler. Creating a session switches you into it
   (`pendingNewFocus` → the server's `focus` reply opens the new `cid`). **Building
   a link into a specific session (incl. the fleet `#/m/<machine>/p/<projectKey>/s/<cid>`
-  form + how notifications construct them): see [`docs/DEEPLINKS.md`](docs/DEEPLINKS.md).**
+  form + how notifications construct them): see [`docs/DEEPLINKS.md`](DEEPLINKS.md).**
 
 ## Three non-obvious gotchas (baked into server.py — don't regress)
 1. **`SCRUB_ENV`** — scrub `CLAUDECODE` / `CLAUDE_CODE_*` / `ANTHROPIC_API_KEY`
@@ -1926,7 +1926,7 @@ user-facing overview; this file orients an agent working **on** the code.
   from console) — worth fixing.
 - **codex's turn signal dies if two harnesses share a box.** Hooks *do* fire
   (verified end-to-end on clawd-head — the old "unproven" note here was stale;
-  see "What is verified" in [`docs/CODEX-ENGINE.md`](docs/CODEX-ENGINE.md)), but
+  see "What is verified" in [`docs/CODEX-ENGINE.md`](CODEX-ENGINE.md)), but
   codex has no per-invocation hook flag, so `_ensure_codex_hooks` writes our port
   into the single shared `$CODEX_HOME/hooks.json`. This repo deliberately
   coexists with clawd-console, so the loser's codex sessions POST to a dead port

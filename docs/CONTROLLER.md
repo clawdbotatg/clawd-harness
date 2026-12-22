@@ -255,7 +255,10 @@ Design decisions worth keeping:
   `docs/CODEX-ENGINE.md`), and any dropped frame would wedge a chain forever, so
   a **settle sweep** (every `CONTROLLER_PIPELINE_SWEEP`s) advances a step whose
   answer is new, differs from the baseline, and has stopped changing for
-  `CONTROLLER_PIPELINE_IDLE`s. A step whose session has vanished is force-closed.
+  `CONTROLLER_PIPELINE_IDLE`s. A step whose session has vanished is force-closed
+  (only once its machine has sent a session list since it connected).
+- **One start/advance at a time.** `Verbs._pipe_lock` covers every caller, so two
+  can't spawn the same step. A step that fails to start is escalated.
 
 Guarded by `controller/test_pipeline.py` (the full claude → codex → claude chain
 runs itself against the mock harness, plus both no-hook fallbacks).
@@ -274,7 +277,10 @@ a verb the model can't see the effect of is a verb it never uses. Closed:
   `idle_no_task` (a pin is deliberately parked) should report.
 - **`get_accounts`** — per-machine subscription usage + the codex plan card.
   Read-only on purpose: the harness re-routes continuously and beats a
-  turn-based PM at it, so the PM's job is to know and to warn.
+  turn-based PM at it, so the PM's job is to know and to warn. Routing is per
+  model, so the rows carry `fable: false` (no Fable there, other models run)
+  and the confirmed wall (`walled_until`, `wall_kind`, `wall_model`);
+  `plans_usable` = signed in and not walled for every model.
 - **Project kinds** — `kind:"local"` (a private folder: no gh, no remote, no
   repo URL) is visible in the snapshot, adoptable via `add_local_project`, and
   detachable via `remove_project` (which never deletes the folder and refuses gh
@@ -340,7 +346,10 @@ draws one card per session with four buttons:
 - The PM learns the choices two ways. The next operator turn starts with a
   `[needs-you cards: …]` note (the brain sees it, the transcript doesn't). And
   the server enforces it: `sweep` moves left-open sessions out of `items` into
-  `left_open`, and `present_decisions` returns them under `skipped`.
+  `left_open`, and `present_decisions` returns them under `skipped`. They also
+  don't count in `get_attention` or `attention_count`. A card that changes while
+  a PM turn runs is told again on the next one.
+- One press per card at a time (`DecisionStore.claim`), across devices.
 - Cards are read live when the transcript is fetched, so a resolved card shows
   what was chosen after a reload. A half-typed answer is kept in localStorage.
 - `documenting` is settled by `Verbs.settle_decisions`, run whenever cards are
@@ -578,7 +587,9 @@ whole stack is proud of being pure stdlib, disk-as-source-of-truth. So:
     channel to the operator — `digest` items batch into ONE windowed Telegram
     push (`CONTROLLER_DIGEST_WINDOW`), `now` bypasses for genuine emergencies;
     the raw per-block ping is replaced only by a triage turn that actually runs
-    (off, paused, cooling down or out of budget → the plain ping still goes out).
+    (off, paused, cooling down, out of budget, or the turn failed → the plain
+    ping still goes out). Waiting items are kept in
+    `~/.clawd-controller/escalations.json` until a push is delivered.
   - **Durable memory** (`controller/notes.py`): operator-set standing
     priorities + scoped fleet notes (`machine:` / `project:` / `task:` /
     `general`), written through `remember_note`/`set_priorities` verbs and

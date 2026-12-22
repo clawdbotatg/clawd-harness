@@ -41,7 +41,7 @@ under `fleet/`) or from the operator. You need **both**:
 |---|---|---|
 | **Worker token** | `FLEET_WORKER_TOKEN` | The box's `~/clawd-harness/fleet/fleet.env` (`grep WORKER_TOKEN`), or an existing machine's `fleet/fleet.env`. |
 | **Passkey file** | `fleet/.clawd-fleet.passkeys.json` | The canonical copy lives on the box: `scp zkllmapi:~/clawd-harness/fleet/.clawd-fleet.passkeys.json` (or copy from any existing machine's `fleet/` dir). It holds only **public** keys, is the **same on every machine**, and is what lets this worker verify *you* over the end-to-end channel. See [`DEPLOY.md`](DEPLOY.md) → "Provisioning the passkey". |
-| **E2E session TTL** | `FLEET_E2E_MAX_TTL` | **Not per-box since 2026-09-09.** The worker pins it to `fleet/buildinfo.py`'s `CADENCE` and logs + ignores a `fleet.env`/env value (every box but one still had an old 86400 line, invisibly shortening the cadence). Delete the line. Leave unset — the default (604800 = 7 days, since 2026-09-05) is the per-machine passkey cadence, and silent resume covers everything inside it. Do **not** set it lower "to be safe": the old 3600 default is what made every app-open cost a passkey per machine, and 86400 still cost one per box per day. An explicit value in an old `fleet.env` overrides the default — the shortest of worker/relay/browser wins, so grep for `TTL` when a box re-prompts early. Until 2026-09-09 a worker's self-restart also kept its *first* boot's `fleet.env` values, so a box whose worker has never been restarted for real since before then needs one `launchctl kickstart -k gui/$(id -u)/com.clawd.fleet-worker` (or `systemctl restart clawd-fleet-worker`). |
+| **E2E session TTL** (nothing to bring) | `FLEET_E2E_MAX_TTL` | **Not per-box since 2026-09-09.** The worker pins it to `fleet/buildinfo.py`'s `CADENCE` (604800 = 7 days: one passkey per machine per week, with silent resume inside it) and logs + ignores any `fleet.env`/env value. Delete the line if an old `fleet.env` has one. |
 
 You also need, for **step 4**, the ability to edit the relay's allowlist on the
 box (`ssh zkllmapi`) — or ask whoever has it to add this machine's id.
@@ -68,6 +68,28 @@ haven't.
 
 ```bash
 ./daemon.sh install        # launchd on macOS; re-resumes sessions on reboot
+```
+
+`daemon.sh` is macOS only. On Linux, make it a systemd **user** service named
+`clawd-harness.service` (the worker starts it by that name):
+
+```bash
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/clawd-harness.service <<UNIT
+[Unit]
+Description=clawd harness
+
+[Service]
+WorkingDirectory=$HOME/clawd/clawd-harness
+Environment=PORT=8787 BIND=127.0.0.1 CLAUDE_BIN=$(command -v claude) "PATH=$PATH"
+ExecStart=$(command -v python3) $HOME/clawd/clawd-harness/server.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+UNIT
+systemctl --user daemon-reload && systemctl --user enable --now clawd-harness
 ```
 
 Confirm it's listening:
@@ -256,20 +278,37 @@ The agent runs whichever `python3` is first on your PATH at install time — it
 
 ### Linux (systemd)
 
-[`../../fleet/deploy/clawd-fleet-worker.service`](../../fleet/deploy/clawd-fleet-worker.service)
-is the **relay box's own** unit (a `--kind relay` marker with no harness), so
-don't install it as-is. Copy it, then in the copy: point `WorkingDirectory`,
-`EnvironmentFile` and `ExecStart` at this machine's checkout and user, and
-change `ExecStart` to
-`python3 worker.py --machine <id> --host <host> --harness ws://127.0.0.1:8787`
-(no `--kind relay`). The `EnvironmentFile` holds `FLEET_RELAY` +
-`FLEET_WORKER_TOKEN`. Make sure the unit's `python3` has `cryptography`. Then:
+Run the worker as a **user** service, next to the harness's (step 1). The worker
+starts a harness that stays down with `systemctl --user start clawd-harness.service`;
+from a system service there is normally no user session to ask, so that would fail.
+([`../../fleet/deploy/clawd-fleet-worker.service`](../../fleet/deploy/clawd-fleet-worker.service)
+is the **relay box's own** system unit, a `--kind relay` marker with no harness.
+Don't use it here.)
+
+Write `fleet/fleet.env` as in the macOS step above (the worker reads it itself),
+then:
 
 ```bash
-sudo cp <your-edited-copy> /etc/systemd/system/clawd-fleet-worker.service
-sudo systemctl daemon-reload && sudo systemctl enable --now clawd-fleet-worker
-journalctl -u clawd-fleet-worker -f
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/clawd-fleet-worker.service <<UNIT
+[Unit]
+Description=clawd fleet worker
+
+[Service]
+WorkingDirectory=$HOME/clawd/clawd-harness/fleet
+ExecStart=$(command -v python3) $HOME/clawd/clawd-harness/fleet/worker.py --host $(hostname)
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+UNIT
+systemctl --user daemon-reload && systemctl --user enable --now clawd-fleet-worker
+loginctl enable-linger "$USER"     # keep user services running with nobody logged in
+journalctl --user -u clawd-fleet-worker -f
 ```
+
+That `python3` must be the one that has `cryptography` (step 2).
 
 ## Step 7 — verify from the phone
 
@@ -311,8 +350,7 @@ wherever this machine's worker reads env so it persists:
 
 - **launchd (macOS):** add `FLEET_CTL_ALLOW=1` to `fleet/fleet.env`, then
   `fleet/daemon-worker.sh restart`.
-- **systemd (Linux):** add `FLEET_CTL_ALLOW=1` to the worker's `EnvironmentFile`
-  (e.g. `fleet.env`), then `sudo systemctl restart clawd-fleet-worker`.
+- **systemd (Linux):** add `FLEET_CTL_ALLOW=1` to `fleet/fleet.env`, then `systemctl --user restart clawd-fleet-worker`.
 
 With it set, the worker accepts the box brain's trusted control even though E2E
 stays **required** for phones (the worker uses the plaintext reply path only for

@@ -80,7 +80,8 @@ the worker (a client) or the relay instead. That boundary is the value.
   `wss://`). **Clients MUST mask their frames; servers MUST NOT** —
   `ws_send(..., mask=True)` on the worker/mobile side, `mask=False` on the relay
   side. TLS is client-side only (the relay speaks plain ws behind nginx).
-- **index.html** — the mobile UI: a fork of the harness's page + a thin relay
+- **index.html** — the mobile UI: the harness's own page (one shared file at the
+  repo root, switched by `window.__FLEET__`) + a thin relay
   adapter (wrap outgoing frames as `toMachine`, unwrap `machineMsg`/binary by
   machine) plus a `machines` rung above the unchanged harness stack. Served by the
   relay at `GET /`.

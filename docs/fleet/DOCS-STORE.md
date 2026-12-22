@@ -86,7 +86,8 @@ limit abuse; they do not promise availability against distributed network floods
 
 Install `fleet/deploy/harness-docs-limits.conf` under `/etc/nginx/conf.d/` and
 `harness-docs-location.conf` under `/etc/nginx/snippets/`. Include the latter only
-in h.atg.link's HTTPS server block. It requires the existing `noquery` log format.
+in h.atg.link's HTTPS server block. It requires the `noquery` log format
+(`fleet/deploy/harness-log-format.conf`, for a box that doesn't define it yet).
 Always run `sudo nginx -t` before reloading.
 
 ## Credential administration
