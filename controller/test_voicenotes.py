@@ -37,7 +37,8 @@ class FakeVerbs:
         self.clients = {
             "head": Client([gh("h1", "clawd-harness"), gh("h2", "wedgie-dev")],
                            [{"cid": "s1", "pid": "h2", "title": "Battery firmware", "lastActive": 50}]),
-            "heart": Client([gh("t1", "clawd-harness"), gh("t2", "clawd-scribe")],
+            "heart": Client([gh("t1", "clawd-harness"), gh("t2", "clawd-scribe"),
+                             gh("t3", "clawd-questions")],
                             [{"cid": "s2", "pid": "t1", "title": "Tab strip", "promptedAt": 90}]),
             "off": Client([gh("o1", "gone")], connected=False)}
 
@@ -58,6 +59,10 @@ class FakeVerbs:
         self.calls.append(("close", machine, cid))
         return {"ok": True}
 
+    def todo(self, method, path, body=None):
+        self.calls.append(("todo", method, path, body))
+        return {"id": f"t{len(self.calls)}"}
+
     def _harness_link(self, pid=None, cid=None, machine=None):
         return {"url": f"https://ui/#/{machine}/{pid}/{cid}", "path": f"/#/{machine}/{pid}/{cid}"}
 
@@ -66,7 +71,7 @@ def rig(root, model=None, heard="fix the tab strip in the harness", verbs=None):
     v = verbs or FakeVerbs()
     sent = []
     vn = VoiceNotes(v, root=root, notify=sent.append, start=False,
-                    transcribe=lambda p, c, t: heard, model=lambda s, u: model)
+                    transcribe=lambda p, c, t: heard, model=lambda s, u: model, todo=v.todo)
     return vn, v, sent
 
 
@@ -87,7 +92,8 @@ def run():
         vn, v, sent = rig(d)
         rows = vn.projects()
         check("one row per project; offline machines left out",
-              sorted(p["name"] for p in rows) == ["clawd-harness", "clawd-scribe", "wedgie-dev"])
+              sorted(p["name"] for p in rows) == ["clawd-harness", "clawd-questions",
+                                                               "clawd-scribe", "wedgie-dev"])
         n = n_of(vn, "clawd-harness")
         vn.model = lambda s, u: {"n": n, "sure": True, "others": [],
                                  "text": "Fix the tab strip in the harness."}
@@ -165,6 +171,47 @@ def run():
         check("a restart before the spawn picks it back up", rig(d)[0].q.qsize() == 1)
         check("bad ids and types refused", vn.add("../x", b"1", "audio/aac")[1] == 400
               and vn.add("note-0002", b"1", "image/png")[1] == 415)
+
+    with tempfile.TemporaryDirectory() as d:
+        mow = {"n": "T", "sure": True, "text": "", "todos": [{"text": "Mow the lawn", "today": True}]}
+        vn, v, sent = rig(d, mow)
+        vn.add(NID, b"add a todo to mow the lawn", "text/plain")
+        vn.process(NID)
+        got = vn.get(NID)[0]
+        check("a to-do → the todo app, above the today line, no session",
+              got["status"] == "started" and got["todos"] == ["Mow the lawn"] and v.calls == [
+                  ("todo", "POST", "/api/todos", {"text": "Mow the lawn", "list": "todo", "via": "voice"}),
+                  ("todo", "POST", "/api/reorder", {"ids": ["t1"], "today": ["t1"]})])
+        key = next(p["key"] for p in vn.projects() if p["name"] == "wedgie-dev")
+        vn.act(NID, "pick", key)
+        vn.process(NID, key)
+        check("not a to-do after all → a session, and the to-do comes off",
+              ("spawn", "head", "h2") in v.calls and v.calls[-1][:3] == ("todo", "DELETE", "/api/todos/t1"))
+
+    with tempfile.TemporaryDirectory() as d:
+        vn, v, _ = rig(d)
+        vn.model = lambda s, u: {"n": n_of(vn, "wedgie-dev"), "sure": False, "text": "fix the battery",
+                                 "todos": [{"text": "Buy milk", "today": False}]}
+        vn.add(NID, b"fix the battery and add a todo to buy milk later", "text/plain")
+        vn.process(NID)
+        n_todo = lambda: sum(c[0] == "todo" for c in v.calls)
+        check("to-do + unsure project: the to-do is added, the project is asked",
+              vn.get(NID)[0]["status"] == "ask" and n_todo() == 1)
+        key = vn.get(NID)[0]["choices"][0]["key"]
+        vn.act(NID, "pick", key)
+        vn.process(NID, key)
+        check("picking doesn't add the to-do twice or remove it",
+              vn.get(NID)[0]["status"] == "started" and n_todo() == 1)
+
+    with tempfile.TemporaryDirectory() as d:
+        vn, v, _ = rig(d, {"n": "Q", "sure": True, "answer": "Little Rock.",
+                           "text": "What is the capital of Arkansas?"})
+        vn.add(NID, b"what is the capital of arkansas", "text/plain")
+        vn.process(NID)
+        got = vn.get(NID)[0]
+        check("a question → an answer now, and a session that double-checks it",
+              got["answer"] == "Little Rock." and v.calls[0] == ("spawn", "heart", "t3")
+              and "Little Rock." in v.calls[1][3] and "Double-check" in v.calls[1][3])
 
     check("rules", apply_rules("on chain eth, skills", [("on chain", "onchain"), ("eth skills", "ethskills")])
           == "onchain ethskills")

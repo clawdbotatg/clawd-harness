@@ -196,6 +196,10 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
                 data = json.loads(raw.decode() or "{}")
             except Exception:
                 return self._send(400, {"error": "bad json"})
+            if path == "/api/notes/try":     # where would this text go? starts nothing
+                if not voicenotes or not isinstance(data, dict):
+                    return self._send(503 if not voicenotes else 400, {"error": "bad request"})
+                return self._send(200, voicenotes.route(str(data.get("text") or ""), voicenotes.projects()))
             if path == "/api/notes/act":
                 if not voicenotes or not isinstance(data, dict):
                     return self._send(503 if not voicenotes else 400, {"error": "bad request"})

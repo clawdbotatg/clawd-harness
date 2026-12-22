@@ -453,6 +453,10 @@ uploads to the relay: `POST /voice/note?id=<uuid>` (audio, or `text/plain`),
 (`DEEPGRAM_API_KEY` in `.env.controller`), picks the project with one tool-less
 `claude -p` call (`CONTROLLER_VOICE_NOTE_MODEL`, default Sonnet), then spawns a
 session with the text. Unsure → status `ask`, nothing starts until he picks.
+A to-do goes to todo.atg.link instead (`~/.clawd-todo.env`), above the ☀️ today
+line unless he says later. A general question gets a quick answer on the phone and
+a session in `clawd-questions` that double-checks it. `POST /api/notes/try {text}`
+shows where a note would go and starts nothing.
 Picking another project for a started note moves it: new session, old one closed.
 A result the phone doesn't show within a minute goes to Telegram. Notes live in
 `~/.clawd-controller/voice-notes`. Tests: `python3 -m controller.test_voicenotes`,
