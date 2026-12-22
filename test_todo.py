@@ -125,7 +125,7 @@ def test_self_todo():
 
 def test_registry_roundtrip():
     """A sandboxed copy of server.py (never the live one — the scratch-registry
-    trap): save with two irons + lists, drop one iron from the file, reload."""
+    trap): a registry with two irons and three lists, read by the real load()."""
     import importlib.util
     tmp = Path(tempfile.mkdtemp(prefix="todo-reg-"))
     try:
@@ -141,21 +141,17 @@ def test_registry_roundtrip():
             "todos": {"i1": [{"id": "aa", "text": "keep me", "done": False, "created": 1, "doneAt": 0, "key": "", "via": ""}],
                       "i2": [{"id": "bb", "text": "orphan", "done": False}],
                       "i3": [{"id": "cc", "text": "no iron at all"}]}}))
-        src = (tmp / "server.py").read_text()
-        # keep the load pure: no self-project, no reconcile — just the registry reader
         spec = importlib.util.spec_from_file_location("srv_sandbox", tmp / "server.py")
         mod = importlib.util.module_from_spec(spec)
         sys.argv = ["server.py"]
         mod.__dict__["__file__"] = str(tmp / "server.py")
         spec.loader.exec_module(mod)
-        cleaned = mod._ts().clean_todos(json.loads(reg.read_text()).get("todos"))
-        irons = {e["id"] for e in json.loads(reg.read_text())["irons"]}
-        kept = {k: v for k, v in cleaned.items() if k in irons}
-        check("registry lists survive for live irons, orphans dropped",
-              set(kept) == {"i1", "i2"} and kept["i1"][0]["text"] == "keep me" and "i3" not in kept, str(kept))
-        # the real load path: the same filter, on the manager's own reader
-        check("load filter is the module's clean + iron check (source guard)",
-              "_ts().clean_todos(reg.get(\"todos\")" in src and "if k in self.irons" in src)
+        mod.PROJECTS_DIR = tmp / "projects"      # never an inherited real one
+        mgr = mod.SessionManager()
+        mgr.load()                               # the real reader
+        check("a reboot keeps every list whose iron exists, drops one with no iron",
+              set(mgr.todos) == {"i1", "i2"} and mgr.todos["i1"][0]["text"] == "keep me", str(mgr.todos))
+        check("a sparse item is filled in on load", mgr.todos["i2"][0].get("key") == "", str(mgr.todos.get("i2")))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

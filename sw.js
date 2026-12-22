@@ -12,9 +12,9 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 // No respondWith() → the browser performs its default network fetch, uncached.
 self.addEventListener('fetch', () => {});
 
-// Web Push: the worker sends a BODYLESS tickle (no payload — keeps session
-// content off the wire and clear of the E2E boundary), so the banner text lives
-// here, not in the message. If a payload ever is attached, prefer it.
+// Web Push: the worker sends an encrypted payload (title, body, deep link) that
+// only this browser can read. It falls back to a bodyless tickle when it can't
+// encrypt — then the banner text is the default below.
 self.addEventListener('push', (e) => {
   let title = 'clawd', body = 'a session needs you', url = '/', tag = 'clawd-attention';
   try {

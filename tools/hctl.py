@@ -31,6 +31,33 @@ def parse_frame(args):
     return frame
 
 
+class Conn:
+    """A socket plus the bytes read but not used yet, so a timeout mid-frame
+    (or a frame glued to the handshake reply) loses nothing."""
+    def __init__(self, sock, buf=b""):
+        self.sock, self.buf = sock, buf
+
+    def fill(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("closed")
+            self.buf += chunk
+
+    def frame(self):
+        """(opcode, payload) of the next frame; consumes only a whole one."""
+        self.fill(2)
+        ln, at = self.buf[1] & 0x7F, 2
+        if ln >= 126:
+            at = 4 if ln == 126 else 10
+            self.fill(at)
+            ln = int.from_bytes(self.buf[2:at], "big")
+        self.fill(at + ln)
+        op, data = self.buf[0] & 0x0F, self.buf[at:at + ln]
+        self.buf = self.buf[at + ln:]
+        return op, data
+
+
 def ws_connect(host="127.0.0.1", port=PORT):
     s = socket.create_connection((host, port), timeout=5)
     key = base64.b64encode(os.urandom(16)).decode()
@@ -47,7 +74,7 @@ def ws_connect(host="127.0.0.1", port=PORT):
     status = resp.split(b"\r\n", 1)[0]
     if b"101" not in status:
         raise ConnectionError(f"WS upgrade refused: {status.decode(errors='replace')}")
-    return s
+    return Conn(s, resp.split(b"\r\n\r\n", 1)[1])
 
 
 def send_text(s, text):
@@ -65,48 +92,27 @@ def send_text(s, text):
     s.sendall(bytes(hdr) + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
 
 
-def recv_exact(s, n):
-    data = b""
-    while len(data) < n:
-        chunk = s.recv(n - len(data))
-        if not chunk:
-            return data
-        data += chunk
-    return data
-
-
-def read_frames(s, secs):
+def read_frames(c, secs):
     """Yield decoded text frames (server→client is unmasked) for `secs`."""
-    s.settimeout(0.5)
+    c.sock.settimeout(0.5)
     end = time.time() + secs
     while time.time() < end:
         try:
-            hd = recv_exact(s, 2)
+            op, data = c.frame()
         except socket.timeout:
             continue
         except OSError:
             return
-        if len(hd) < 2:
-            return
-        opcode, ln = hd[0] & 0x0F, hd[1] & 0x7F
-        if ln == 126:
-            ln = int.from_bytes(recv_exact(s, 2), "big")
-        elif ln == 127:
-            ln = int.from_bytes(recv_exact(s, 8), "big")
-        try:
-            data = recv_exact(s, ln)
-        except socket.timeout:
-            return
-        if opcode == 0x1:
+        if op == 0x1:
             yield data.decode("utf-8", "replace")
 
 
 def main():
     frame = parse_frame(sys.argv[1:])
-    s = ws_connect()
-    send_text(s, json.dumps(frame))
+    c = ws_connect()
+    send_text(c.sock, json.dumps(frame))
     print(f"sent: {json.dumps(frame)}")
-    for text in read_frames(s, LISTEN_SECS):
+    for text in read_frames(c, LISTEN_SECS):
         try:
             obj = json.loads(text)
         except ValueError:
@@ -116,7 +122,7 @@ def main():
             print(json.dumps(obj, indent=1))
         else:
             print(f"← {t}")
-    s.close()
+    c.sock.close()
 
 
 if __name__ == "__main__":

@@ -206,8 +206,8 @@ def check(verbose=True):
                      f"(journalctl -u clawd-fleet-pull on the box).")
     if not fleet_check(lines):
         good = False
-        lines.append(f"      fleet: a worker restarts at its next lull after the pull, "
-                     f"30 min at most with a viewer attached — --wait 2100 covers it.")
+        lines.append("      fleet: a worker restarts at its next lull after the pull, "
+                     "30 min at most with a viewer attached — --wait 2100 covers it.")
     return good, lines
 
 
@@ -218,6 +218,7 @@ def main():
     args = ap.parse_args()
 
     deadline = time.time() + args.wait
+    behind_since = None
     while True:
         good, lines = check()
         # Two independent verdicts. "Is my pushed commit live yet?" is worth waiting
@@ -226,15 +227,24 @@ def main():
         # poll, because the dirt is often another session mid-edit in this shared
         # worktree while the commit I care about is already on its way to prod.
         unpushed = any("NOT pushed" in l for l in lines)
+        # Production follows origin/main, so a checkout that stays behind it never
+        # matches. Auto-pull normally catches it up within ~5 min: give it 10.
+        if any("behind origin/main" in l for l in lines):
+            behind_since = behind_since or time.time()
+        else:
+            behind_since = None
+        stuck_behind = behind_since is not None and time.time() - behind_since > 600
         prod_behind = any("serving DIFFERENT" in l for l in lines) or \
             any(l.startswith(BAD) and "fleet:" in l for l in lines)
-        if good or not args.wait or unpushed or not prod_behind or time.time() > deadline:
+        if good or not args.wait or unpushed or stuck_behind or not prod_behind or time.time() > deadline:
             print("\n".join(lines))
             if good:
                 print("\nIN PRODUCTION — UI bytes on h.atg.link and the worker code + "
                       "passkey TTL and running harness on every listed box match HEAD.")
             elif unpushed:
                 print("\nNOT SHIPPED — and waiting will not fix it. Push. See above.")
+            elif behind_since is not None:
+                print("\nNOT VERIFIED — this checkout is behind origin/main. Pull first, then rerun.")
             elif prod_behind:
                 print(f"\nNOT LIVE after {args.wait}s.")
             else:

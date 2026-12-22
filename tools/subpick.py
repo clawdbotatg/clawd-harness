@@ -20,7 +20,7 @@ The live probe never refreshes a token (that rotates the login's grant, and
 the new one would be thrown away): an expired access token just means "no
 fresh reading" and the cached one stands.
 """
-import datetime, json, os, select, sys, time
+import datetime, json, os, select, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -52,6 +52,38 @@ def _weekly_reset(windows):
         if t and (soonest is None or t < soonest):
             soonest = t
     return soonest
+
+
+MODEL_FAMILIES = ("fable", "opus", "sonnet", "haiku")   # same list as server.py
+
+
+def _model_family(model):
+    m = str(model or "").lower()
+    return next((f for f in MODEL_FAMILIES if f in m), None)
+
+
+def session_family(claude_args):
+    """The model family this session will run: --model, else the CLI default
+    (~/.claude/settings.json). None = unknown, every window counts."""
+    for i, a in enumerate(claude_args):
+        if a == "--model" and i + 1 < len(claude_args):
+            return _model_family(claude_args[i + 1])
+        if a.startswith("--model="):
+            return _model_family(a.split("=", 1)[1])
+    try:
+        with open(os.path.expanduser("~/.claude/settings.json")) as f:
+            return _model_family(json.load(f).get("model"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def counted(windows, fam):
+    """The windows that limit a session on `fam` — server._window_counts:
+    plan-wide ones always, a model-scoped one ('7d fable') only for its model."""
+    if fam is None:
+        return windows
+    return [w for w in windows if _model_family(f"{w.get('key', '')} {w.get('label', '')}")
+            in (None, fam)] or windows
 
 
 def _windows_from_live(usage):
@@ -120,11 +152,12 @@ def load_accounts():
     return out
 
 
-def route_key(a):
+def route_key(a, fam=None):
     """The core of server._route_key: (hot?, no-reset?, weekly reset, pct).
     (The server also weighs capability and token accounts; this doesn't.)"""
-    pct = max((w.get("used") or 0.0) for w in a["windows"])
-    reset = _weekly_reset(a["windows"])
+    ws = counted(a["windows"], fam)
+    pct = max((w.get("used") or 0.0) for w in ws)
+    reset = _weekly_reset(ws)
     return (pct >= SUB_HOT, reset is None, reset or 0.0, pct)
 
 
@@ -138,12 +171,13 @@ def main():
         print("no accounts with usable usage data — is the harness registry "
               f"present at {REGISTRY}?", file=sys.stderr)
         return 1
-    accounts.sort(key=route_key)
+    fam = session_family(claude_args)
+    accounts.sort(key=lambda a: route_key(a, fam))
 
     print(f"subscription pick — {datetime.datetime.now().strftime('%a %H:%M')} "
-          f"(hot bar: {SUB_HOT:.0f}%)\n")
+          f"(hot bar: {SUB_HOT:.0f}%, model: {fam or 'unknown'})\n")
     for i, a in enumerate(accounts):
-        pct = max(w.get("used") or 0.0 for w in a["windows"])
+        pct = max(w.get("used") or 0.0 for w in counted(a["windows"], fam))
         hot = "HOT " if pct >= SUB_HOT else "cool"
         mark = "->" if i == 0 else "  "
         cells = []
@@ -159,12 +193,12 @@ def main():
         print(f"\n{best['name']}\t{best['config_dir']}")
         return 0
 
-    reset = _weekly_reset(best["windows"])
+    reset = _weekly_reset(counted(best["windows"], fam))
     when = (datetime.datetime.fromtimestamp(reset).strftime("%a %H:%M")
             if reset else "unknown")
     print(f"""
 decision: {best['name']} — same rule as the harness router:
-  1. cool pools only (every window under {SUB_HOT:.0f}%): hot/walled pools sink
+  1. cool pools only (every window that limits {fam or 'any model'} under {SUB_HOT:.0f}%): hot/walled pools sink
   2. of the cool, soonest WEEKLY reset wins ({best['name']} resets {when})
      — capacity still unspent when that window rolls over is forfeited,
      so the pool closest to its reset gets spent first (use-it-or-lose-it)
@@ -189,6 +223,8 @@ decision: {best['name']} — same rule as the harness router:
                                         text=True).stdout.strip() or \
         os.path.expanduser("~/.local/bin/claude")
     env = dict(os.environ, CLAUDE_CONFIG_DIR=best["config_dir"])
+    for k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):   # either one would override the pick
+        env.pop(k, None)
     print(f"\nlaunching claude on '{best['name']}' "
           f"(CLAUDE_CONFIG_DIR={best['config_dir']})\n")
     sys.stdout.flush()  # execve replaces the process; unflushed output is lost

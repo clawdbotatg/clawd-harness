@@ -37,8 +37,8 @@ def main():
     for f in ("server.py", "index.html"):
         shutil.copy(ROOT / f, iso / f)
     shutil.copytree(ROOT / "fleet", iso / "fleet")
-    if (ROOT / "share").exists():
-        shutil.copytree(ROOT / "share", iso / "share")
+    # share/ is left out on purpose: server.py installs it into the REAL ~/bin and
+    # ~/.claude/skills at boot, so an old worktree would downgrade this machine.
     env = {k: v for k, v in os.environ.items()
            if k not in ("ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT")
            and not k.startswith("CLAUDE_CODE_")}
@@ -98,7 +98,7 @@ def main():
         print("---- server log (tee/voice):")
         for line in (iso / "server.log").read_text().splitlines():
             if "[tee " in line or "[voice" in line or "Traceback" in line: print("  " + line[:140])
-        return 0
+        return 0 if ok and stop else 1
     finally:
         srv.terminate()
         try: srv.wait(5)

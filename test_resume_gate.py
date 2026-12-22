@@ -42,6 +42,7 @@ would --resume the machine's live sessions).
     python3 test_resume_gate.py
 """
 import os
+import subprocess
 import sys
 import time
 import types
@@ -120,8 +121,9 @@ def main():
 
     # --- it must NOT fire on prose that merely quotes the dialog -------------
     # No out-of-band oracle exists for this modal (claude's status file still
-    # reads "idle" while it is up), so these two files — which describe the
-    # dialog in full — are the realistic false-positive material.
+    # reads "idle" while it is up), so a session printing a file that quotes
+    # the whole dialog would trip it: no file in the repo may (CLAUDE.md
+    # landmine 6). The capture is the real modal, so it is the one exception.
     for path in ("server.py", "CLAUDE.md", os.path.basename(__file__)):
         p = os.path.join(HERE, path)
         if not os.path.exists(p):
@@ -130,6 +132,17 @@ def main():
         feed(s, open(p, "rb").read(), chunk=4096)
         check(f"does not fire on {path} quoting the dialog", s.sent == [],
               f"sent={s.sent!r}")
+
+    ls = subprocess.run(["git", "-C", HERE, "ls-files", "-z"], capture_output=True)
+    files = [f for f in ls.stdout.decode().split("\0") if f and os.path.isfile(os.path.join(HERE, f))]
+    quoting = []
+    for f in files:
+        with open(os.path.join(HERE, f), "rb") as fh:
+            if server._RESUME_GATE_RE.search(server._flat_pty(fh.read())):
+                quoting.append(f)
+    check("git lists the repo's files", len(files) > 50, f"{len(files)} files")
+    check("no file in the repo quotes the dialog, bar the capture",
+          quoting == ["test_resume_gate_capture.bin"], str(quoting))
 
     # --- arming policy --------------------------------------------------------
     s = fake_session(armed=False)          # a FRESH spawn never arms it

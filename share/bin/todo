@@ -100,6 +100,8 @@ def main():
     args = sys.argv[1:]
     cmd = args[0] if args else "list"
 
+    if cmd in ("done", "undone", "rm") and not " ".join(args[1:]).strip():
+        sys.exit(f"todo: {cmd} which one? (an id or some of its text)")   # "" matches every item
     if cmd in ("list", "ls"):
         show(fetch(), all_=any(a in ("-a", "--all") for a in args[1:]))
     elif cmd == "add":

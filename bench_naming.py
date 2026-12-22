@@ -5,7 +5,7 @@ Naming (server.generate_name) is a cheap, frequent, fire-and-forget labeler, so
 the right model is the cheapest/fastest one that *reliably* emits clean JSON —
 not a reasoning model. New models ship constantly, so **re-run this every few
 months** and update BANKR_MODEL in .clawd-harness.env if something beats the
-incumbent. See the "Right model for the right job" note in CLAUDE.md.
+incumbent.
 
 Reuses server.py's config (key/base/auth from .clawd-harness.env — no hardcoded
 secret) and the exact NAME_SYS_PROMPT the app uses, so results can't drift.
@@ -117,7 +117,7 @@ def main():
     good = sorted([r for r in rows if r[1] == n and r[4] is not None],
                   key=lambda r: (r[4], r[3]))
     cur = server.BANKR_MODEL
-    print(f"\n=== ranked: reliable JSON, cheapest first (cost per 1,000 calls) ===")
+    print("\n=== ranked: reliable JSON, cheapest first (cost per 1,000 calls) ===")
     for model, ok, clean, p50, cost, avg_c, ex in good[:10]:
         mark = "  ← current" if model == cur else ""
         print(f"  {model:<26} ${cost:.3f}/1k  {p50:>5}ms  clean={clean}/{n}"

@@ -6,7 +6,8 @@ Counts how often each short prompt is actually sent, from two sources:
      (written by log_prompt in server.py; `via:"quick"` = a chip tap,
      which is reported separately so chips don't self-reinforce).
   2. ~/.claude/projects/*/*.jsonl — the shared Claude Code transcript
-     store (backfill; includes CLI sessions the harness never saw).
+     store (backfill: CLI sessions and sends from before the log;
+     a prompt that is also in the send log is not counted again).
 
 Run it, eyeball the ranking, then reorder/extend the QUICK_PROMPTS array
 by hand (most→least used: the FIRST entry renders farthest left).
@@ -34,7 +35,7 @@ def norm(s):
     return s.rstrip(".!?, ")
 
 
-def mine_send_log(counts, chip_taps, max_len):
+def mine_send_log(counts, chip_taps, logged, max_len):
     n = 0
     try:
         with open(PROMPTS_LOG, encoding="utf-8", errors="replace") as f:
@@ -46,6 +47,7 @@ def mine_send_log(counts, chip_taps, max_len):
                 t = (rec.get("text") or "").strip()
                 if not t or len(t) > max_len or NOISE.match(t):
                     continue
+                logged[norm(t)] += 1    # its transcript copy is not a second send
                 if rec.get("via") == "auto":
                     continue        # harness-fired (auto-tldr), not the human speaking
                 n += 1
@@ -58,7 +60,8 @@ def mine_send_log(counts, chip_taps, max_len):
     return n
 
 
-def mine_transcripts(counts, max_len):
+def mine_transcripts(counts, logged, max_len):
+    left = logged.copy()                # each logged send cancels one transcript line
     n = 0
     for path in glob.glob(os.path.join(TRANSCRIPT_STORE, "*", "*.jsonl")):
         try:
@@ -82,6 +85,9 @@ def mine_transcripts(counts, max_len):
                     if (not t or len(t) > max_len or t.startswith("<")
                             or t.startswith("Caveat:") or NOISE.match(t)):
                         continue
+                    if left[norm(t)] > 0:
+                        left[norm(t)] -= 1
+                        continue
                     n += 1
                     counts[norm(t)] += 1
         except OSError:
@@ -96,9 +102,9 @@ def main():
     ap.add_argument("--top", type=int, default=40)
     args = ap.parse_args()
 
-    counts, chip_taps = collections.Counter(), collections.Counter()
-    n_log = mine_send_log(counts, chip_taps, args.max_len)
-    n_tr = mine_transcripts(counts, args.max_len)
+    counts, chip_taps, logged = collections.Counter(), collections.Counter(), collections.Counter()
+    n_log = mine_send_log(counts, chip_taps, logged, args.max_len)
+    n_tr = mine_transcripts(counts, logged, args.max_len)
     print(f"short prompts mined: {n_log} from send log, {n_tr} from transcripts\n")
 
     print(f"top {args.top} typed short prompts (chip candidates, most-used first):")
