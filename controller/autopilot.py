@@ -42,9 +42,12 @@ Every decision is visible: turns are recorded into a dedicated "🤖 autopilot"
 chat thread and [auto] journal lines.
 """
 import collections
+import json
+import os
 import threading
 import time
 
+from .agent import EMPTY_TURN_FALLBACK
 from .verbs import out_hash as _hash
 
 
@@ -57,7 +60,7 @@ class Autopilot:
                  cooldown_s=300, verify_cooldown_s=900, own_action_s=120,
                  max_per_hour=10, max_per_day=60, digest_window_s=900,
                  verify_max_per_task=5, pipeline_idle_s=120,
-                 pipeline_sweep_s=20):
+                 pipeline_sweep_s=20, escalations_path=None):
         self.run_pm = run_pm            # callable(kind, prompt) -> reply (serialized upstream)
         self.verbs = verbs
         self.ledger = ledger
@@ -87,10 +90,10 @@ class Autopilot:
         self._last_turn_for = {}                    # cid -> ts (triage cooldown)
         self._last_verify = {}                      # task_id -> ts
         self._verify_count = collections.Counter()  # task_id -> auto turns spent
-        self._pipe_lock = threading.Lock()          # one advance at a time
         self._pipe_settle = {}                      # (tid,n) -> (out_hash, first_seen)
         self._pipe_sweep_at = 0.0
-        self.escalations = []                       # pending digest items
+        self.escalations_path = escalations_path
+        self.escalations = self._load_escalations()  # pending digest items
         self._esc_lock = threading.Lock()
         self.recent = collections.deque(maxlen=40)  # (t, kind, target, note) for /api
         self.lock = threading.RLock()
@@ -134,8 +137,11 @@ class Autopilot:
             reason = self._paused_reason()
             if reason:
                 # paused → no triage turn will ever run for this block, so the
-                # plain ping must still go out (said now, not from the queue)
-                self._raw_ping(event, reason)
+                # plain ping must still go out (said now, not from the queue).
+                # On its own thread: a send can take a minute, and this is the
+                # fleet link's reader.
+                threading.Thread(target=self._raw_ping, args=(event, reason),
+                                 daemon=True, name="autopilot-ping").start()
                 return
         key = (kind, event.get("cid"))
         with self.lock:
@@ -272,16 +278,25 @@ class Autopilot:
 
     # -- pipelines (deterministic — no PM turn, no token budget) -------------------
     def _advance(self, task, step, why="turn_done", force=False):
-        """Run the pipeline's next step. Serialized, so the Stop event and the
-        settle sweep can't both advance the same chain — whichever gets there
-        second finds no running step and is a harmless no-op."""
+        """Run the pipeline's next step. Verbs serializes advances, so the Stop
+        event and the settle sweep can't both advance the same chain — whichever
+        gets there second is a harmless no-op."""
         if not self.verbs:
             return
         tid = task["id"]
         n = (step or {}).get("n")
-        with self._pipe_lock:
-            r = self.verbs.advance_pipeline(tid, force=force)
+        r = self.verbs.advance_pipeline(tid, force=force)
         target = f"{tid} step {n}"
+        nxt = (r or {}).get("next") or {}
+        if nxt and not nxt.get("ok"):
+            # the chain is stuck mid-plan — that needs a human, now-ish
+            self._pipe_settle.pop((tid, n), None)
+            self._note("pipeline", target,
+                       f"→ step {nxt.get('step')} FAILED: {nxt.get('error')}")
+            self.escalate({"question": f"Pipeline {tid} stalled starting step "
+                                       f"{nxt.get('step')}: {nxt.get('error')}",
+                           "machine": task.get("machine"), "urgency": "digest"})
+            return
         if not r or not r.get("ok"):
             why_not = (r or {}).get("error") or (r or {}).get("blocked") or "?"
             # "no readable answer yet" is the normal state of a step still
@@ -296,16 +311,9 @@ class Autopilot:
                        f"pipeline complete ({r.get('steps_run')} steps)")
             self._finished(task, r)
             return
-        nxt = r.get("next") or {}
         self._note("pipeline", target,
                    f"→ step {nxt.get('step')} ({nxt.get('role')}/"
-                   f"{nxt.get('engine')}) on {nxt.get('cid')}"
-                   + ("" if nxt.get("ok") else f" FAILED: {nxt.get('error')}"))
-        if not nxt.get("ok"):
-            # the chain is stuck mid-plan — that needs a human, now-ish
-            self.escalate({"question": f"Pipeline {tid} stalled starting step "
-                                       f"{nxt.get('step')}: {nxt.get('error')}",
-                           "machine": task.get("machine"), "urgency": "digest"})
+                   f"{nxt.get('engine')}) on {nxt.get('cid')}")
 
     def _finished(self, task, result):
         """A pipeline reached its last step. The report is the whole point of
@@ -340,7 +348,7 @@ class Autopilot:
                 st = c.state()
             except Exception:
                 continue
-            if st.get("connected", True):
+            if st.get("connected", True) and st.get("synced", True):
                 seen.add(mid)
             for s in st.get("sessions") or []:
                 live[s["cid"]] = s
@@ -379,7 +387,8 @@ class Autopilot:
             self._note(kind, target, f"turn failed: {e}")
             return False
         self._note(kind, target, (reply or "").strip()[:200])
-        return True
+        # The brain reports a dead turn (limit, stall, timeout, no CLI) as text.
+        return not (reply or "").startswith(("⚠️", EMPTY_TURN_FALLBACK))
 
     # -- prompts ---------------------------------------------------------------------
     @staticmethod
@@ -410,6 +419,27 @@ class Autopilot:
                 "Never spawn sessions or create tasks here. Final reply: one short line.")
 
     # -- escalations / digest -----------------------------------------------------------
+    def _load_escalations(self):
+        try:
+            with open(self.escalations_path, encoding="utf-8") as f:
+                return [i for i in json.load(f) if isinstance(i, dict)]
+        except (OSError, TypeError, ValueError):
+            return []
+
+    def _save_escalations(self):
+        """Call with _esc_lock held. The PM was told these are queued, so they
+        must survive a restart."""
+        if not self.escalations_path:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.escalations_path) or ".", exist_ok=True)
+            tmp = self.escalations_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.escalations, f)
+            os.replace(tmp, self.escalations_path)
+        except OSError:
+            pass
+
     def escalate(self, item):
         """Sink for the `escalate` verb. urgency 'now' pushes immediately;
         everything else waits for the windowed digest."""
@@ -418,17 +448,20 @@ class Autopilot:
             with self._esc_lock:
                 self.escalations.append(item)
                 del self.escalations[:-UNDELIVERED_MAX]
+                self._save_escalations()
             self._note("escalate", item.get("cid") or "-", "no channel — kept")
             return {"ok": False, "error": "no push channel is configured, so "
                     "this was NOT sent — put the question in your reply instead "
                     "(it is kept on /api/autopilot)"}
-        if item.get("urgency") == "now":
-            self.notify("🚨 " + self._fmt(item))
+        # notify answers False when nothing was delivered → keep it for the digest
+        if item.get("urgency") == "now" and \
+                self.notify("🚨 " + self._fmt(item)) is not False:
             self._note("escalate", item.get("cid") or "-", "pushed now")
             return {"ok": True, "pushed": "now"}
         with self._esc_lock:
             self.escalations.append(item)
             n = len(self.escalations)
+            self._save_escalations()
         self._note("escalate", item.get("cid") or "-", "queued for digest")
         return {"ok": True, "queued": n,
                 "flush_in_s": int(self.digest_window_s)}
@@ -454,7 +487,14 @@ class Autopilot:
             lines.append(line)
         if len(items) > 10:
             lines.append(f"…and {len(items) - 10} more (ask me for the rest)")
-        self.notify("\n".join(lines))
+        sent = self.notify("\n".join(lines)) is not False
+        with self._esc_lock:
+            if not sent:
+                self.escalations = (items + self.escalations)[-UNDELIVERED_MAX:]
+            self._save_escalations()        # only now: a crash mid-send keeps them
+        if not sent:
+            self._log(f"digest NOT delivered: {len(items)} item(s) kept")
+            return 0
         self._log(f"digest flushed: {len(items)} item(s)")
         return len(items)
 

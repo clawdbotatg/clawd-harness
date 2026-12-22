@@ -144,6 +144,11 @@ THREADS_PATH = cfg("CONTROLLER_THREADS", os.path.join(ROOT, ".clawd-controller.t
 DECISIONS_PATH = cfg("CONTROLLER_DECISIONS",
                      os.path.join(ROOT, ".clawd-controller.decisions.json"))
 
+# Escalations waiting for the next digest push (autopilot.py). In the PM's own
+# home, outside the repo.
+ESCALATIONS_PATH = os.path.expanduser(
+    cfg("CONTROLLER_ESCALATIONS", "~/.clawd-controller/escalations.json"))
+
 # Telegram front-end (optional). Set CONTROLLER_TELEGRAM_TOKEN to a bot token that
 # is NOT already being polled elsewhere (Telegram allows one getUpdates consumer
 # per token — pointing it at a live bot would 409 and disrupt that bot). Allowlist

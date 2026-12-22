@@ -303,9 +303,13 @@ class AgentBrain:
 
     def _enter_fallback(self, wall):
         until = wall.get("until") or (time.time() + config.FALLBACK_RETRY_S)
+        # already on the fallback = another thread hit the same wall: threads
+        # that know about it keep skipping the primary
+        keys = self._fallback_keys if self.fallback else set()
         self._set_fallback({"primary": self.model or "", "until": until,
                             "label": wall.get("label") or "",
                             "model": wall.get("model") or ""})
+        self._fallback_keys = keys
 
     def fallback_note(self):
         """The one line that tells the operator which model answered."""
@@ -373,6 +377,8 @@ class AgentBrain:
                 bt = b.get("type")
                 if bt == "text":
                     txt = (b.get("text") or "").strip()
+                    if stats["tools"] == 0 and limits.is_wall_reply(txt):
+                        continue          # _attempt handles it; never show the raw wall
                     if txt:
                         seen["text"] = txt
                         self.turn_status["last"] = txt[:160]

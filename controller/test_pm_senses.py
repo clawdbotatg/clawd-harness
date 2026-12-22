@@ -28,8 +28,6 @@ from .mock_harness import MockHarness, TOKEN
 from .verbs import Guard, Verbs, WORLD_CHAR_BUDGET
 from .world import World
 
-PORT = 8899
-
 
 def _wait(pred, timeout=6.0, what=""):
     end = time.time() + timeout
@@ -54,7 +52,7 @@ def main():
             print(f"  ✗ {name}: {e}")
             failures.append(name)
 
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     c_gmail = mock.state.add_session(title="Gmail OAuth fix",
                                      digest="wiring gmail label buckets")
     c_other = mock.state.add_session(title="terrain renderer")
@@ -84,6 +82,19 @@ def main():
         sess_hits = [m for m in r["matches"] if m.get("cid")]
         assert all(m.get("url", "").startswith("http") for m in sess_hits), sess_hits
     check("find('gmail') → task + title + transcript hits in one call", t_find)
+
+    def t_find_projects():
+        for pid in ("px", "py"):
+            mock.state.projects[pid] = dict(mock.state.projects["p1"], pid=pid,
+                                            name=f"zebra-{pid}")
+        mock.state.broadcast(mock.state.projects_frame())
+        _wait(lambda: "py" in client.projects, what="the new projects")
+        r = verbs.find("zebra", scope="meta")
+        assert {m["pid"] for m in r["matches"]} == {"px", "py"}, r
+        for pid in ("px", "py"):
+            mock.state.projects.pop(pid)
+        mock.state.broadcast(mock.state.projects_frame())
+    check("find returns every matching project on a machine", t_find_projects)
 
     def t_find_meta_only():
         mock.state.ignore_frames.add("search")     # old harness: frame unknown
@@ -193,6 +204,8 @@ def main():
     check("sweep bundles evidence + url + clear_with + rollups", t_sweep)
 
     # -- ProxyMCPServer against a stub serve HTTP API --------------------------
+    hits = []
+
     class _Stub(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -206,6 +219,10 @@ def main():
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path == "/api/turn":
+                hits.append(1)
+                if len(hits) == 1:               # busy at the first look
+                    return self.send_error(503)
             if self.path == "/api/world":
                 return self._reply({"machines": [{"id": "stub"}]})
             return self._reply({})
@@ -220,11 +237,12 @@ def main():
         daemon_threads = True
         allow_reuse_address = True
 
-    stub = _Srv(("127.0.0.1", 8901), _Stub)
+    stub = _Srv(("127.0.0.1", 0), _Stub)
     threading.Thread(target=stub.serve_forever, daemon=True).start()
+    stub_url = f"http://127.0.0.1:{stub.server_address[1]}"
 
     def t_proxy():
-        p = ProxyMCPServer("http://127.0.0.1:8901")
+        p = ProxyMCPServer(stub_url)
         r = p.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": "get_attention", "arguments": {}}})
         data = json.loads(r["result"]["content"][0]["text"])
@@ -234,6 +252,13 @@ def main():
         data2 = json.loads(r2["result"]["contents"][0]["text"])
         assert data2["machines"][0]["id"] == "stub", data2
     check("ProxyMCPServer round-trips tools + resources over HTTP", t_proxy)
+
+    def t_serve_alive():
+        # one slow answer used to send the subprocess off to dial the relay itself
+        from .__main__ import _serve_alive
+        assert _serve_alive(stub_url) is True and len(hits) == 2, hits
+        assert _serve_alive("http://127.0.0.1:1", timeout=0.2) is False
+    check("the mcp subprocess retries before deciding serve is down", t_serve_alive)
 
     stub.shutdown()
     mock.stop()

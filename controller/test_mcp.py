@@ -18,8 +18,6 @@ from .mock_harness import MockHarness, TOKEN
 from .verbs import Guard, Verbs
 from .world import World
 
-PORT = 8894
-
 
 def main():
     failures = []
@@ -32,7 +30,7 @@ def main():
             print(f"  ✗ {name}: {e}")
             failures.append(name)
 
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     mock.state.add_session(title="work")
     ledger = TaskLedger(tempfile.mktemp(suffix=".jsonl"))
     client = HarnessClient("self", mock.url, TOKEN).start()

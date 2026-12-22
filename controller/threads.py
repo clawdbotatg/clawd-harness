@@ -3,15 +3,14 @@
 The harness keeps N independent `claude` sessions per project so you can run
 several lines of work at once, switch between them, and drop the ones you're done
 with. This is the same idea for the *PM chat*: each **thread** is an isolated
-dialog with its own brain state (history + the `--resume` session id, so
-continuity is preserved across turns) plus a display transcript for the UI. You
+dialog with a display transcript for the UI; its brain memory is owned by the
+engine, keyed by the thread id (see Router in __main__.py). You
 spawn threads, switch between them, **clear** one (wipe its context but keep the
 slot) or **archive** one (hide it; restorable). This is how you keep a long PM
 session's context from bleeding across unrelated topics.
 
-Persisted to a JSON file (like `.clawd-harness.sessions.json`) so threads — and
-the brain state riding inside them — survive a daemon restart, carrying each
-thread's `--resume` id across too.
+Persisted to a JSON file (like `.clawd-harness.sessions.json`) so threads
+survive a daemon restart.
 
 **Thread bookkeeping is deliberately NOT serialized with brain turns.** A turn
 takes minutes; the chat server's turn lock must never be what a click on ＋ new /
@@ -40,8 +39,8 @@ def _derive_title(text):
 
 class Threads:
     """Owns the set of PM threads + which one is current. A thread is a plain
-    dict: {id, title, desc, title_locked, archived, messages, state}. `state` maps a
-    brain backend name → that brain's exported conversation (history etc.)."""
+    dict: {id, title, desc, title_locked, archived, messages, auto}. `auto` marks
+    the autopilot's own thread (see auto_thread)."""
 
     def __init__(self, path=None):
         self.path = path
@@ -124,11 +123,22 @@ class Threads:
             self.threads[tid] = {"id": tid, "title": title or "New thread",
                                  "desc": "",
                                  "title_locked": bool(title), "archived": False,
-                                 "messages": [], "state": {}}
+                                 "messages": [], "auto": False}
             self.order.append(tid)
             if select or self.current is None:
                 self.current = tid
             self.persist()
+            return tid
+
+    def auto_thread(self, title):
+        """The autopilot's thread, made on first use. Found by its `auto` flag,
+        so a changed title can't orphan it; a file from before the flag is
+        matched by title once."""
+        with self._lock:
+            tid = next((t for t in self.order if self.threads[t].get("auto")), None) \
+                or next((t for t in self.order if self.threads[t]["title"] == title), None) \
+                or self.new(title=title, select=False)
+            self.threads[tid]["auto"] = True
             return tid
 
     def select(self, tid):
@@ -149,10 +159,10 @@ class Threads:
             if t is None:
                 return False
             t["messages"] = []
-            t["state"] = {}
-            t["title"] = "New thread"
             t["desc"] = ""
-            t["title_locked"] = False
+            if not t.get("auto"):       # the autopilot's thread keeps its name
+                t["title"] = "New thread"
+                t["title_locked"] = False
             self.persist()
             return True
 
@@ -189,7 +199,7 @@ class Threads:
                 "title_locked": bool(t.get("title_locked")),
                 "archived": bool(t.get("archived")),
                 "messages": t.get("messages") or [],
-                "state": t.get("state") or {}}
+                "auto": bool(t.get("auto"))}
             self.order.append(tid)
         self._seq = int(data.get("seq", 0) or 0)
         cur = data.get("current")

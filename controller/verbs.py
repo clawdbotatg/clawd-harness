@@ -81,6 +81,10 @@ class Verbs:
         # DecisionStore (needs-you cards), optional. None = no chat UI to draw
         # them, and present_decisions says so.
         self.decisions = decisions
+        # One pipeline start/advance at a time, whoever asks (autopilot, PM,
+        # debug page): a spawn takes seconds, and the step reads `pending` until
+        # it lands, so a second caller would start it again.
+        self._pipe_lock = threading.Lock()
 
     # ── read ──────────────────────────────────────────────────────────────
     def get_world(self, machine=None, pid=None, verbose=False):
@@ -90,6 +94,8 @@ class Verbs:
         for m in snap["machines"]:
             for p in m.get("projects", []):
                 p.update(_iron_tag(by_proj, m["id"], p.get("pid")))
+        if self._quiet()[0]:         # left-open sessions don't count as needing him
+            snap["attention_count"] = len(self.get_attention()["items"])
         # Nothing this verb returns may blow the tool-output budget — the raw
         # fleet snapshot once hit 66KB and the PM's primary sense organ died.
         if len(json.dumps(snap)) > WORLD_CHAR_BUDGET:
@@ -101,15 +107,32 @@ class Verbs:
         if len(json.dumps(snap)) > WORLD_CHAR_BUDGET:
             snap = {"machines": [
                         {k: m.get(k) for k in ("id", "connected", "sessions",
-                                               "blocked", "working", "idle")}
+                                               "blocked", "working", "background",
+                                               "idle")}
                         for m in snap["machines"]],
                     "truncated": True,
                     "hint": "too big even compacted — drill down with "
                             "get_world(machine=…) / get_world(machine=…, pid=…)"}
         return snap
 
-    def get_attention(self):
-        return {"items": self.world.attention()}
+    def _quiet(self):
+        """Sessions the operator answered "leave open" on a needs-you card
+        (controller/decisions.py) → ({(machine, cid)}, rows naming them)."""
+        quiet, rows = set(), []
+        if self.decisions is not None:
+            for mid, c in list(self.clients.items()):
+                for s in c.state()["sessions"]:
+                    card = self.decisions.left_open(mid, s)
+                    if card:
+                        quiet.add((mid, s["cid"]))
+                        rows.append(self.decisions.quiet_row(card))
+        return quiet, rows
+
+    def get_attention(self, limit=30, quiet=None):
+        quiet = self._quiet()[0] if quiet is None else quiet
+        items = [it for it in self.world.attention(limit=None)
+                 if (it["machine"], it["cid"]) not in quiet]
+        return {"items": items[:limit]}
 
     def session_digest(self, machine, cid):
         return self.world.session_detail(machine, cid)
@@ -127,7 +150,8 @@ class Verbs:
         matches, seen = [], set()
 
         def add(m):
-            key = (m.get("machine"), m.get("cid") or m.get("task_id"), m.get("where"))
+            key = (m.get("machine"), m.get("cid") or m.get("task_id") or m.get("pid"),
+                   m.get("where"))
             if key not in seen:
                 seen.add(key)
                 matches.append(m)
@@ -270,20 +294,11 @@ class Verbs:
         sessions are gone). Read-only: acting on it stays with the persona +
         the autonomy gate."""
         max_items = max(1, min(int(max_items or 20), 30))
-        items = self.world.attention(limit=max_items)
-        _, by_proj, _ = self._iron_index()
-        # Sessions the operator answered "leave open" on a needs-you card stay
-        # out of the queue (controller/decisions.py); they are named in the
+        # Left-open sessions stay out of the queue; they are named in the
         # `left_open` rollup so the PM knows they exist and why they're absent.
-        quiet, left_open = set(), []
-        if self.decisions is not None:
-            for mid, c in list(self.clients.items()):
-                for s in c.state()["sessions"]:
-                    card = self.decisions.left_open(mid, s)
-                    if card:
-                        quiet.add((mid, s["cid"]))
-                        left_open.append(self.decisions.quiet_row(card))
-            items = [it for it in items if (it["machine"], it["cid"]) not in quiet]
+        quiet, left_open = self._quiet()
+        items = self.get_attention(limit=max_items, quiet=quiet)["items"]
+        _, by_proj, _ = self._iron_index()
         enriched = 0
         for it in items:
             it.update(_iron_tag(by_proj, it["machine"], it.get("pid")))
@@ -459,9 +474,14 @@ class Verbs:
                     did, "documenting", doc_at=time.time(), gone_at=0)}
             return fail(f"unknown action: {action}")
 
-        result = do()
         if action == "status":
-            return result
+            return do()
+        if not st.claim(did):
+            return fail("another press on this card is still running")
+        try:
+            result = do()
+        finally:
+            st.release(did)
         self.ledger.audit("decide", {"id": did, "action": action,
                                      "machine": machine, "cid": cid,
                                      "text": (text or "")[:200]},
@@ -483,6 +503,8 @@ class Verbs:
             if not c or not c.connected:
                 continue                            # can't tell; ask again later
             state = c.state()
+            if not state.get("synced", True):
+                continue                            # connected, no roster yet
             cid, age = card["cid"], now - (card.get("doc_at") or 0)
             s = next((x for x in state["sessions"] if x["cid"] == cid), None)
             if s is None:
@@ -517,9 +539,13 @@ class Verbs:
         hands sessions off mid-flight. Your job is to know, and to say so when a
         machine has no headroom left.
 
-        A pool carrying `routable: false` is one the router SKIPS regardless of
-        headroom (its plan can't do fable). Don't count it as spare capacity —
-        a machine whose only free pool is unroutable is a machine in trouble.
+        Capacity depends on the MODEL. `fable: false` = the plan carries no
+        Fable: no Fable session goes there, every other model still runs.
+        `usage_pct` is the fullest window of any model, Fable's own included, so
+        read `windows` before calling a plan full: a full '7d fable' window
+        stops only Fable sessions. `walled_until` = the CLI confirmed a limit
+        and the router skips the plan until then — for one model only when
+        `wall_model` names it.
 
         **Read `pools`, not `accounts`, when you report health.** An `accounts`
         row is a config-dir LABEL, and one subscription routinely wears several
@@ -527,8 +553,8 @@ class Verbs:
         counting `needs-login` rows invents outages that don't exist (a dead
         label whose org is signed in under another label costs nothing). The
         `pools` list collapses labels by org uuid: `plans_total` is how many
-        subscriptions the machine actually holds and `plans_usable` how many the
-        router can spend right now. Only say a plan needs a re-sign-in when its
+        subscriptions the machine actually holds and `plans_usable` how many are
+        signed in and not walled for every model. Only say a plan needs a re-sign-in when its
         pool has `live: false` — every label into it is dead."""
         out = []
         for mid, c in list(self.clients.items()):
@@ -551,19 +577,19 @@ class Verbs:
                        "plan": acc.get("orgName") or "",
                        "usage_pct": acc.get("usagePct"),
                        "headroom": acc.get("headroom")}
-                # Capacity is not the only way a pool goes unusable: a plan
-                # that stopped carrying fable is skipped by the router at any
-                # headroom (SUB_REQUIRE_FABLE). Without this the PM reads a
-                # greyed-out 97%-free pool as spare capacity and reports the
-                # machine as healthy while the router refuses to spend it.
+                # `routable` false is the harness's Fable gate only; the router
+                # picks per model, so other models still land here.
                 if acc.get("routable") is False:
-                    row["routable"] = False
-                    row["skipped_because"] = ("plan doesn't carry fable — the "
-                                              "router won't spawn or hand off here")
+                    row["fable"] = False
+                if (acc.get("walledUntil") or 0) > time.time():
+                    row["walled_until"] = time.strftime(
+                        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(acc["walledUntil"]))
+                    row["wall_kind"] = acc.get("wallKind") or ""
+                    row["wall_model"] = acc.get("wallModel") or ""   # "" = every model
                 wins = [w for w in (acc.get("windows") or []) if w.get("resets")]
                 if wins:
                     row["windows"] = [{"label": w.get("label"), "used": w.get("used"),
-                                       "resets": w.get("resets")} for w in wins[:3]]
+                                       "resets": w.get("resets")} for w in wins[:4]]
                 if acc.get("error"):
                     row["error"] = str(acc["error"])[:120]
                 rows.append(row)
@@ -578,17 +604,18 @@ class Verbs:
                 key = r.get("org") or f"?{r['name']}"
                 pl = pools.setdefault(key, {
                     "plan": r.get("plan") or r["name"], "org": r.get("org") or "",
-                    "labels": [], "live": False, "routable": True,
-                    "usage_pct": None})
+                    "labels": [], "live": False, "usage_pct": None})
                 pl["labels"].append(r["name"])
                 if r["status"] == "ready":
                     pl["live"] = True
-                    if r.get("routable") is False:
-                        pl["routable"] = False
+                    pl.update({k: r[k] for k in ("fable", "walled_until", "wall_kind",
+                                                 "wall_model") if k in r})
                     if r.get("usage_pct") is not None and (
                             pl["usage_pct"] is None
                             or r["usage_pct"] < pl["usage_pct"]):
                         pl["usage_pct"] = r["usage_pct"]
+                        if r.get("windows"):
+                            pl["windows"] = r["windows"]
             pool_rows = list(pools.values())
             m = {"machine": mid, "known": True, "active": a.get("active"),
                  "auto_switch": bool(a.get("auto")),
@@ -596,7 +623,8 @@ class Verbs:
                  "pools": pool_rows,
                  "plans_total": len(pool_rows),
                  "plans_usable": sum(1 for p in pool_rows
-                                     if p["live"] and p["routable"]),
+                                     if p["live"] and not (
+                                         p.get("walled_until") and not p["wall_model"])),
                  "accounts": rows}
             cx = a.get("codex") or {}
             if cx:
@@ -803,11 +831,15 @@ class Verbs:
         Each row says `prompted` (how long since the OPERATOR last prompted it)
         and `active` (how long since the session last did anything) — two
         different clocks. `since` keeps only sessions prompted inside a window:
-        "today" (since local midnight, CONTROLLER_TZ) or a number of hours."""
+        "today" (since local midnight, CONTROLLER_TZ) or a number of hours;
+        anything else is refused rather than read as "no filter"."""
         limit = max(1, min(int(limit or 15), 40))
         _, by_proj, _ = self._iron_index()
         now = time.time()
         cutoff, window = _since_cutoff(since, now)
+        if cutoff is None:
+            return {"ok": False, "error": f"can't read since={since!r} — use "
+                    "\"today\" or a number of hours, e.g. \"3\""}
         rows, left_out = [], 0
         for mid, c in list(self.clients.items()):
             for s in c.state()["sessions"]:
@@ -1000,8 +1032,12 @@ class Verbs:
             # and nothing after it ("no machine None", "has no project").
             t = self.ledger.set_pipeline_defaults(task_id, machine, pid)
             return self._run_step(t, 1, default_pid=pid)
+
+        def locked():
+            with self._pipe_lock:
+                return do()
         return self._gate("start_pipeline", {"task_id": task_id, "machine": machine,
-                                             "pid": pid, "confirm": confirm}, do)
+                                             "pid": pid, "confirm": confirm}, locked)
 
     def advance_pipeline(self, task_id, force=False):
         """Close out the pipeline's running step (recording its session's final
@@ -1025,7 +1061,14 @@ class Verbs:
         if not self.guard.rate_ok(f"pipeline:{task_id}"):
             return {"ok": False,
                     "blocked": f"rate limit ({self.guard.rate_per_min}/min) for {task_id}"}
-        result = self._advance(task_id, force=force)
+        def running():
+            return next((s.get("n") for s in (self.ledger.get(task_id) or {}).get("steps") or []
+                         if s.get("status") == "running"), None)
+        before = running()
+        with self._pipe_lock:
+            # if another caller moved the chain on while we waited, `force` was
+            # meant for the step it closed, not the one it just started
+            result = self._advance(task_id, force=force and running() == before)
         self.ledger.audit("advance_pipeline", {"task_id": task_id, "force": force},
                           result)
         return result
@@ -1036,6 +1079,8 @@ class Verbs:
             return {"ok": False, "error": f"no such task: {task_id}"}
         if not t.get("pipeline"):
             return {"ok": False, "error": f"{task_id} is not a pipeline"}
+        if t.get("status") in ("done", "cancelled"):
+            return {"ok": False, "error": f"{task_id} is {t['status']}"}
         steps = t.get("steps") or []
         running = next((s for s in steps if s.get("status") == "running"), None)
         if not running:
@@ -1049,6 +1094,7 @@ class Verbs:
             stalled = next((s for s in steps if s.get("status") == "pending"), None)
             if stalled:
                 run = self._run_step(t, stalled["n"])
+                run.setdefault("step", stalled["n"])
                 return {"ok": run.get("ok", False), "task": task_id,
                         "resumed_step": stalled["n"], "next": run}
             return {"ok": False, "error": f"{task_id} has no running step "
@@ -1079,6 +1125,7 @@ class Verbs:
                     "hint": "pipeline finished — task is in `review`. Hand the "
                             "report to the operator (escalate, or say it in chat)."}
         run = self._run_step(t, nxt["n"])
+        run.setdefault("step", nxt["n"])        # a failed start doesn't say which
         return {"ok": run.get("ok", False), "task": task_id,
                 "finished_step": running["n"], "output_from": src,
                 "next": run}
@@ -1262,7 +1309,7 @@ class Verbs:
         """Build the deep link into the harness UI. Hash route mirrors index.html:
         direct mode  `#/p/<pid>/s/<cid>` ; fleet/box mode is machine-prefixed AND
         keyed by projectKey, not pid — `#/m/<machine>/p/<projectKey>/s/<cid>`
-        (`…/tty` for the terminal). Returns an absolute `url` plus a host-relative
+        (`…/tty` optional: both open the terminal). Returns an absolute `url` plus a host-relative
         `path` (+ `port`) so the browser can rebuild it against its own origin —
         see pmNavHref()/navHref() in the UI. Full grammar: docs/DEEPLINKS.md.
 
@@ -1298,9 +1345,9 @@ class Verbs:
         return {"url": base + path, "path": path, "port": port}
 
     def open_session(self, machine, cid, view="transcript"):
-        """Deep link that jumps the user's browser straight to one session
-        (transcript, or its terminal with view='tty'). Use for 'take me to' /
-        'open' / 'send me to' a session."""
+        """Deep link that jumps the user's browser straight to one session (it
+        opens on the terminal, with or without view='tty'). Use for 'take me
+        to' / 'open' / 'send me to' a session."""
         s = self.world.session_detail(machine, cid)
         if s.get("error"):
             return {"ok": False, "error": s["error"]}
@@ -1336,6 +1383,8 @@ class Verbs:
             if not self.guard.rate_ok(key):
                 return {"ok": False, "blocked": f"rate limit ({self.guard.rate_per_min}/min) for {key}"}
         result = do()
+        if result.get("ok") is False and not result.get("error"):
+            result["error"] = "not delivered — that machine is not connected"
         self.ledger.audit(verb, _clean(args), result)
         return result
 
@@ -1468,7 +1517,8 @@ class Verbs:
 
     def close(self, machine, cid, confirm=False):
         """Close a session: its `claude` is terminated and dropped from the harness.
-        Irreversible — inspect session_digest first. Frees the slot; the project stays."""
+        No handoff is written, but `reopen` brings the conversation back as a new
+        session. Inspect session_digest first. The project stays."""
         def do():
             c = self.clients.get(machine)
             if not c:
@@ -1706,7 +1756,8 @@ def _clocks(s, now):
 
 
 def _since_cutoff(since, now):
-    """`since` → (cutoff epoch or 0, a label for the reply). "today" = local
+    """`since` → (cutoff epoch or 0, a label for the reply); cutoff None = not
+    readable. "today" = local
     midnight in CONTROLLER_TZ (default America/Denver — the box runs UTC, the
     operator doesn't); a number = that many hours back."""
     if since in (None, "", 0, "0"):
@@ -1724,7 +1775,7 @@ def _since_cutoff(since, now):
     try:
         h = float(since)
     except (TypeError, ValueError):
-        return 0, ""
+        return None, ""
     return (now - h * 3600, f"last {h:g}h") if h > 0 else (0, "")
 
 

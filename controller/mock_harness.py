@@ -118,6 +118,7 @@ class _State:
                                [{"key": "w", "label": "weekly", "used": pct,
                                  "resets": resets}]),
                    "checkedAt": 0, "walledUntil": 0, "wallKind": "",
+                   "wallModel": "",
                    "error": "", "loginExpiresAt": None, "token": False,
                    "configDir": f"/mock/accounts/{name}"}
             row.update(kw)
@@ -454,6 +455,7 @@ class MockHarness:
 
     def start(self):
         self._srv = ThreadingHTTPServer(("127.0.0.1", self.port), _make_handler(self.state))
+        self.port = self._srv.server_address[1]      # port 0 = any free port
         threading.Thread(target=self._srv.serve_forever, daemon=True).start()
         return self
 

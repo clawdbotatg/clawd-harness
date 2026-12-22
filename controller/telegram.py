@@ -49,6 +49,17 @@ def _md_to_html(text):
     return text
 
 
+def _chunks(text, size=3800):
+    """Telegram takes 4096 characters a message; leave headroom for added tags.
+    Cut at a line break when there is one in the second half."""
+    out = []
+    while len(text) > size:
+        cut = text.rfind("\n", size // 2, size) + 1 or size
+        out.append(text[:cut])
+        text = text[cut:]
+    return out + [text]
+
+
 class TelegramBridge:
     def __init__(self, token, allow_ids, router, base_url="https://api.telegram.org",
                  turn_lock=None):
@@ -75,23 +86,28 @@ class TelegramBridge:
         return self._api("getMe", timeout=10)
 
     def _send(self, chat_id, text):
-        text = (text or "")[:3800]                       # headroom for added tags
+        """True if every part was delivered."""
+        return all([self._send_one(chat_id, part) for part in _chunks(text or "")])
+
+    def _send_one(self, chat_id, text):
         try:                                             # formatted first…
             r = self._api("sendMessage", {"chat_id": chat_id, "text": _md_to_html(text),
                                           "parse_mode": "HTML", "disable_web_page_preview": "true"})
             if isinstance(r, dict) and r.get("ok"):
-                return
+                return True
         except Exception:
             pass
         try:                                             # …plain fallback so it never drops
-            self._api("sendMessage", {"chat_id": chat_id, "text": text[:4000]})
+            self._api("sendMessage", {"chat_id": chat_id, "text": text})
+            return True
         except Exception as e:
             print(f"[telegram] send failed: {e}", flush=True)
+            return False
 
     # -- proactive push (used by the Reactor) ---------------------------------
     def notify(self, text):
-        for c in list(self._chat_ids):
-            self._send(c, text)
+        """Push to every known chat. False if nobody got it."""
+        return any([self._send(c, text) for c in list(self._chat_ids)])
 
     # -- lifecycle -------------------------------------------------------------
     def start(self):

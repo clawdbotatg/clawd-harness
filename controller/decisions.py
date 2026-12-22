@@ -66,6 +66,7 @@ class DecisionStore:
         self.cards = {}          # id -> card
         self.order = []          # ids, oldest first
         self._seq = 0
+        self._claimed = set()    # ids with a button press being carried out
         self._load()
 
     # -- presenting ------------------------------------------------------------
@@ -137,6 +138,19 @@ class DecisionStore:
             return [self.public(self.cards[d]) for d in ids if d in self.cards]
 
     # -- resolving -------------------------------------------------------------
+    def claim(self, did):
+        """Take a card for one button press; False if another press (a second
+        device, a second tap) is still being carried out."""
+        with self._lock:
+            if did in self._claimed:
+                return False
+            self._claimed.add(did)
+            return True
+
+    def release(self, did):
+        with self._lock:
+            self._claimed.discard(did)
+
     def resolve(self, did, state, **fields):
         with self._lock:
             c = self.cards.get(did)
@@ -144,7 +158,7 @@ class DecisionStore:
                 return None
             c["state"] = state
             c["resolved_at"] = None if state == "open" else time.time()
-            c["told"] = False
+            c["told"] = c["noted"] = c["doc_failed"] = False
             c["note"] = ""
             c.update(fields)
             self.persist()
@@ -184,7 +198,9 @@ class DecisionStore:
     # -- what the PM is told ---------------------------------------------------
     def note_for_pm(self):
         """(text, ids) — the operator's card choices the PM has not seen yet.
-        Call `told(ids)` once the turn that carried the text has run."""
+        Call `told(ids)` once the turn that carried the text has run. `noted`
+        marks the state the text describes: a turn takes minutes, and a card
+        that changes meanwhile (resolve clears it) must be told again."""
         lines, ids = [], []
         with self._lock:
             for did in self.order:
@@ -217,6 +233,7 @@ class DecisionStore:
                 elif c["state"] == "left":
                     lines.append(f"- {who}: left open. He will get to it. Do "
                                  f"not raise it again unless the session changes.")
+                c["noted"] = True
                 ids.append(did)
         if not lines:
             return "", []
@@ -227,7 +244,7 @@ class DecisionStore:
     def told(self, ids):
         with self._lock:
             for did in ids:
-                if did in self.cards:
+                if did in self.cards and self.cards[did].get("noted"):
                     self.cards[did]["told"] = True
                     self.cards[did]["doc_failed"] = False
             if ids:

@@ -11,12 +11,11 @@ Run: python3 -m controller.test_telegram
 import json
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from socketserver import TCPServer, ThreadingMixIn
 
 from .telegram import TelegramBridge
-
-PORT = 8901
 
 
 class _Mock(ThreadingMixIn, TCPServer):
@@ -76,9 +75,9 @@ def main():
             print(f"  ✗ {name}: {e}")
             failures.append(name)
 
-    srv = _Mock(("127.0.0.1", PORT), handler())
+    srv = _Mock(("127.0.0.1", 0), handler())        # any free port
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{PORT}"
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
     router = FakeRouter()
     bridge = TelegramBridge("faketoken", ["672968601"], router, base_url=base)
 
@@ -115,7 +114,23 @@ def main():
         assert sent and "needs+you" in sent[-1].get("text", "") or "needs" in sent[-1].get("text", ""), sent
     check("notify() pushes to the allow set", t_notify)
 
+    def t_long_reply():
+        # everything past 3800 characters used to be dropped without a word
+        sent.clear()
+        body = "\n".join(f"line{i:04d}" for i in range(900)) + "\nTHE-END"
+        assert bridge.notify(body) is True
+        got = [urllib.parse.unquote_plus(p["text"]) for p in sent]
+        assert len(got) == 3 and all(len(g) <= 4096 for g in got), [len(g) for g in got]
+        assert "".join(got) == body
+    check("a long reply arrives whole, in several messages", t_long_reply)
+
+    def t_notify_says_if_undelivered():
+        down = TelegramBridge("faketoken", ["1"], router, base_url="http://127.0.0.1:1")
+        assert down.notify("hello") is False
+    check("notify() answers False when nothing was delivered", t_notify_says_if_undelivered)
+
     srv.shutdown()
+
     def t_turn_lock():
         # Telegram used to call the router bare: a phone message could run
         # while an HTTP or autopilot turn held the one turn lock.

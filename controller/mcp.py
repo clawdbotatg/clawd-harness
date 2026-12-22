@@ -105,7 +105,11 @@ TOOLS = [
         "sessions spawn under, how much of each plan window is spent, when it "
         "resets — plus codex's plan (read-only, single-login, outside the "
         "router). Use before promising a big multi-session job, and to answer "
-        "'are we about to run out of plan?'. There is intentionally no verb to "
+        "'are we about to run out of plan?'. Read `pools`: `usage_pct` is the "
+        "fullest window of ANY model, so check `windows` (a full '7d fable' "
+        "stops only Fable sessions); `fable:false` = no Fable there, other "
+        "models still run; `walled_until` = limit confirmed, skipped until then "
+        "(only for `wall_model` when it names one). There is intentionally no verb to "
         "switch accounts: the harness routes itself, continuously, better than "
         "a turn-based PM can.", _S({"machine": _STR})),
     ("get_irons", "🔥 The operator's IRONS — named groups of projects he is "
@@ -128,7 +132,8 @@ TOOLS = [
         "carry it too, and a scoped get_world has the items under `tasks`). "
         "`since` keeps only "
         "sessions prompted inside a window: \"today\" (since the operator's "
-        "local midnight) or a number of hours, e.g. \"3\"; `older_left_out` "
+        "local midnight) or a number of hours, e.g. \"3\" (anything else is "
+        "refused); `older_left_out` "
         "counts what the window dropped. THE answer to 'what am I working on "
         "/ what's warm / what did I just touch' — and with since=\"today\", "
         "'what are we working on today'. Read-only.",
@@ -164,11 +169,10 @@ TOOLS = [
     ("session_digest", "Full current detail for one session.",
         _S({"machine": _STR, "cid": _STR}, ["machine", "cid"])),
     ("open_session", "Build a deep link that opens ONE session in the harness UI — "
-        "the user's browser jumps straight to its transcript (or its terminal with "
-        "view='tty'). Use whenever the user says 'open' / 'take me to' / 'send me "
+        "the user's browser jumps straight to its terminal. Use whenever the user says 'open' / 'take me to' / 'send me "
         "to' a session. Read-only. The chat renders it as an Open button; include "
         "the returned url in your reply too.",
-        _S({"machine": _STR, "cid": _STR, "view": _STR}, ["machine", "cid"])),
+        _S({"machine": _STR, "cid": _STR}, ["machine", "cid"])),
     ("open_project", "Build a deep link that opens a project's session list in the "
         "harness UI. Use to send the user to a project. Read-only.",
         _S({"machine": _STR, "pid": _STR}, ["machine", "pid"])),
@@ -249,7 +253,8 @@ TOOLS = [
         _S({"machine": _STR, "pid": _STR, "engine": _STR, "confirm": _BOOL},
            ["machine", "pid"])),
     ("close", "Close/kill a session: its claude is terminated and dropped from the "
-        "harness (the project stays). Irreversible — check session_digest first. WRITE.",
+        "harness (the project stays). No handoff is written; `reopen` brings it back "
+        "as a new session. Check session_digest first. WRITE.",
         _S({"machine": _STR, "cid": _STR, "confirm": _BOOL}, ["machine", "cid"])),
     ("reopen", "🗃️ Bring a CLOSED session back from the history (get_closed / "
         "a closed `find` hit): a NEW session (new cid, returned) in the same "

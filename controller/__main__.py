@@ -67,14 +67,21 @@ def build(connect_wait=4.0):
     return verbs, clients, guard, ledger, reactor
 
 
-def _serve_alive(base, timeout=1.5):
-    """True if a controller serve process answers on its chat port."""
+def _serve_alive(base, timeout=3, tries=3):
+    """True if a controller serve process answers on its chat port. Asks for
+    /api/turn (cheap; /api/state builds the whole world) and retries: a wrong
+    "no" here means a second fleet connection."""
     import urllib.request
-    try:
-        with urllib.request.urlopen(base + "/api/state", timeout=timeout) as r:
-            return r.status == 200
-    except Exception:
-        return False
+    for i in range(tries):
+        if i:
+            time.sleep(0.5)
+        try:
+            with urllib.request.urlopen(base + "/api/turn", timeout=timeout) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            pass
+    return False
 
 
 def make_brain(guard, notes=None):
@@ -141,12 +148,11 @@ def main(argv):
         # tldr, refreshed at prompt 1 then every 3 (controller/naming.py). Fired
         # async after a turn's reply is recorded, so it never adds latency to the
         # turn; unconfigured gateway → no-op and first-prompt titles stand.
-        # Operator threads only: the autopilot thread is found BY its fixed
-        # "🤖 autopilot" title (see _auto_tid), so it must never be renamed.
+        # Operator threads only: the autopilot's thread keeps its fixed name.
         from . import naming
 
         def maybe_name_thread(tid):
-            if not naming.configured():
+            if not naming.configured() or (threads.get(tid) or {}).get("auto"):
                 return
             msgs = threads.messages(tid)
             count = sum(1 for m in msgs if m.get("who") == "me")
@@ -246,15 +252,9 @@ def main(argv):
         # makes unattended is reviewable in the normal chat UI.
         from .autopilot import Autopilot
 
-        def _auto_tid():
-            for tid in threads.order:
-                if threads.threads[tid]["title"] == "🤖 autopilot":
-                    return tid
-            return threads.new(title="🤖 autopilot", select=False)
-
         def run_pm(kind, prompt):
             with turn_lock:
-                tid = _auto_tid()
+                tid = threads.auto_thread("🤖 autopilot")
                 brain.conversation_key = f"pm-auto-{time.strftime('%Y%m%d')}"
                 threads.record("me", prompt, tid=tid)
                 threads.persist()
@@ -276,7 +276,8 @@ def main(argv):
             max_per_day=config.AUTOPILOT_MAX_PER_DAY,
             digest_window_s=config.DIGEST_WINDOW,
             pipeline_idle_s=config.PIPELINE_IDLE,
-            pipeline_sweep_s=config.PIPELINE_SWEEP).start()
+            pipeline_sweep_s=config.PIPELINE_SWEEP,
+            escalations_path=config.ESCALATIONS_PATH).start()
         verbs.escalate_sink = autopilot.escalate
         reactor.on_event(autopilot.feed)
         print(f"[auto] autopilot {'ON' if autopilot.enabled else 'off'} "

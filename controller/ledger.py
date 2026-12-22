@@ -229,8 +229,11 @@ class TaskLedger:
         return self.get(tid)
 
     def audit(self, verb, args, result):
-        ok = result.get("ok", True) if isinstance(result, dict) else True
-        self._append({"ev": "action", "verb": verb, "args": args, "ok": ok})
+        result = result if isinstance(result, dict) else {}
+        ev = {"ev": "action", "verb": verb, "args": args, "ok": result.get("ok", True)}
+        if result.get("error"):
+            ev["error"] = str(result["error"])[:200]
+        self._append(ev)
 
     # -- reads -----------------------------------------------------------------
     def get(self, tid):
@@ -247,9 +250,10 @@ class TaskLedger:
         return json.loads(json.dumps(tasks))
 
     def task_for_cid(self, cid):
+        """The newest live task this session is on."""
         with self.lock:
-            for t in self.tasks.values():
-                if cid in t.get("sessions", []) and t.get("status") != "done":
+            for t in reversed(list(self.tasks.values())):
+                if cid in t.get("sessions", []) and t.get("status") not in ("done", "cancelled"):
                     return t["id"]
         return None
 

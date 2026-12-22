@@ -25,6 +25,7 @@ Asserted here, with no real claude/codex anywhere:
 Run:  python3 -m controller.test_pipeline
 """
 import tempfile
+import threading
 import time
 
 from .autopilot import Autopilot
@@ -34,8 +35,6 @@ from .ledger import TaskLedger
 from .mock_harness import MockHarness, TOKEN
 from .verbs import Guard, Verbs, out_hash
 from .world import World
-
-PORT = 8897
 
 STEPS = [
     {"role": "research", "engine": "claude", "pid": "p1",
@@ -72,7 +71,7 @@ def main():
             print(f"  ✗ {name}: {e}")
             failures.append(name)
 
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     ledger = TaskLedger(tempfile.mktemp(suffix=".jsonl"))
     reactor = Reactor(ledger)
     client = HarnessClient("self", mock.url, TOKEN, on_hook=reactor.feed).start()
@@ -315,6 +314,10 @@ def main():
             time.sleep(0.3)
             t = ledger.get(p["id"])
             assert t["steps"][1]["status"] == "pending", t["steps"]
+            # …and the operator is told (this used to be unreachable code)
+            asked = [e["question"] for e in ap.escalations if p["id"] in e["question"]]
+            assert asked and "stalled starting step 2" in asked[0] \
+                and "timed out" in asked[0], ap.escalations
             r = verbs.advance_pipeline(p["id"])
             assert r["ok"] and r.get("resumed_step") == 2, r
         finally:
@@ -323,6 +326,61 @@ def main():
               what="the resumed pipeline to finish")
     check("a step that failed to start is resumed by advance_pipeline (no dead end)",
           t_failed_start_is_not_a_dead_end)
+
+    def t_unsent_prompt_is_told():
+        # step 2 spawns but never gets its prompt: it reads `running` for good
+        ap.enabled = True
+        p = verbs.create_pipeline("unsent", [
+            {"role": "one", "pid": "p1", "prompt": "first"},
+            {"role": "two", "pid": "p1", "prompt": "second"},
+        ], machine="self")["task"]
+        real_send = client.send_message
+        client.send_message = lambda cid, text: (
+            False if "step 2/2" in text else real_send(cid, text))
+        try:
+            assert verbs.start_pipeline(p["id"], confirm=True)["ok"]
+            _wait(lambda: any(p["id"] in e["question"] and "would not take" in e["question"]
+                              for e in ap.escalations), what="the escalation")
+        finally:
+            client.send_message = real_send
+            ledger.set_status(p["id"], "cancelled")
+    check("a step whose prompt could not be sent is escalated", t_unsent_prompt_is_told)
+
+    def t_one_start_per_step():
+        # the PM and the autopilot advancing together used to spawn step 2 twice
+        ap.enabled = False
+        p = verbs.create_pipeline("race", [
+            {"role": "one", "pid": "p1", "prompt": "first"},
+            {"role": "two", "pid": "p1", "prompt": "second"},
+        ], machine="self")["task"]
+        assert verbs.start_pipeline(p["id"], confirm=True)["ok"]
+        cid = ledger.get(p["id"])["steps"][0]["cid"]
+        _wait(lambda: client.last_answer.get(cid), what="step 1's answer")
+        real_new, real_send, spawns = client.new_session, client.send_message, []
+
+        def slow_new(pid, timeout=12, engine="claude"):
+            spawns.append(pid)
+            time.sleep(0.4)
+            return real_new(pid, timeout=timeout, engine=engine)
+        client.new_session = slow_new
+        client.send_message = lambda cid, text: True        # step 2 stays unanswered
+        try:
+            ts = [threading.Thread(target=verbs.advance_pipeline, args=(p["id"],), kwargs=kw)
+                  for kw in ({}, {"force": True})]
+            for t in ts:
+                t.start()
+                time.sleep(0.15)
+            for t in ts:
+                t.join(10)
+        finally:
+            client.new_session, client.send_message = real_new, real_send
+        steps = ledger.get(p["id"])["steps"]
+        assert len(spawns) == 1 and steps[1]["status"] == "running", (spawns, steps)
+        ledger.set_status(p["id"], "cancelled")
+        r = verbs.advance_pipeline(p["id"], force=True)
+        assert r["ok"] is False and "cancelled" in r["error"], r
+    check("two advances at once start the next step once; a cancelled chain stays put",
+          t_one_start_per_step)
 
     def t_unseen_machine_is_not_gone():
         # "session gone" was inferred from cached lists alone: a machine that
@@ -336,9 +394,10 @@ def main():
         cid = ledger.get(p["id"])["steps"][0]["cid"]
         real_state = client.state
 
+        link = {"connected": False}
+
         def away():                              # link down, nothing listed
-            st = real_state()
-            st["connected"] = False
+            st = dict(real_state(), **link)
             st["sessions"] = []
             st["last_answer"] = {}
             return st
@@ -347,6 +406,10 @@ def main():
             ap.enabled = True
             ap._pipeline_sweep(); ap._pipeline_sweep()
             time.sleep(0.3)
+            assert ledger.get(p["id"])["steps"][0]["status"] == "running", \
+                ledger.get(p["id"])["steps"][0]
+            link.update(connected=True, synced=False)      # up, no session list yet
+            ap._pipeline_sweep()
             assert ledger.get(p["id"])["steps"][0]["status"] == "running", \
                 ledger.get(p["id"])["steps"][0]
         finally:

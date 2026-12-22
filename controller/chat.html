@@ -242,20 +242,9 @@ $("#reset").onclick = async ()=>{
   renderThreads(out); await loadMessages();
 };
 
-let harnessInfo = null;        // {base, token, port} — for building deep links
-function sessionHref(machine, pid, cid){
-  if (!harnessInfo || !pid || !cid) return null;
-  const path = (harnessInfo.token ? "/?t="+encodeURIComponent(harnessInfo.token) : "/")
-             + "#/p/"+pid+"/s/"+cid;
-  return harnessInfo.port
-    ? location.protocol+"//"+location.hostname+":"+harnessInfo.port+path
-    : harnessInfo.base+path;
-}
-
 async function refresh(){
   try{
     const st = await jget("/api/state");
-    harnessInfo = st.harness || null;
     $("#autonomy").value = st.autonomy;
     // the PM brain is fixed (claude -p on the subscription); show its live label
     if (st.model) $("#brainLabel").textContent = st.model;
@@ -267,7 +256,7 @@ async function refresh(){
       `<div class="badge"><b>${esc(m.id)}</b> · ${m.connected?"online":"offline"} · ${esc(m.sessions)} sess</div>`).join("") || '<span class="empty">no machines</span>';
     const att = (await jget("/api/attention")).items || [];
     $("#att").innerHTML = att.length ? att.map(a => {
-      const href = sessionHref(a.machine, a.pid, a.cid);
+      const href = a.link && navHref(a.link);
       const open = href ? ` · <a href="${esc(href)}" class="open">open ↗</a>` : "";
       return `<div class="att ${esc(a.sev)}"><div class="t"><span class="dot"></span>${esc(a.title)} <span class="badge">${esc(a.cid)}</span></div>
        <div class="s">${esc(a.summary)}</div><div class="a">→ ${esc(a.suggested_action)}${open}</div></div>`;

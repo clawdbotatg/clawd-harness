@@ -43,6 +43,7 @@ class RelayMachine:
         self.accounts = {}          # last `accounts` frame (subscription usage)
         self.closed = []            # 🗃️ last `closed` frame (closed-session history)
         self.connected = True
+        self.synced = False         # a `sessions` frame has landed since (re)connect
         self._lock = threading.RLock()
         self._new_lock = threading.Lock()
         self._focus_event = threading.Event()
@@ -61,6 +62,7 @@ class RelayMachine:
                 self.projects = {p["pid"]: p for p in msg.get("projects", [])}
             elif t == "sessions":
                 self.sessions = {s["cid"]: s for s in msg.get("sessions", [])}
+                self.synced = True
             elif t == "accounts":
                 self.accounts = msg
             elif t == "closed":
@@ -86,6 +88,10 @@ class RelayMachine:
 
     # -- outbound (compile to toMachine frames) -------------------------------
     def _send(self, msg):
+        # The relay drops a frame for an offline machine, so its link being up
+        # is not enough to call this sent.
+        if not self.connected:
+            return False
         return self._fleet._to_machine(self.machine_id, msg)
 
     def new_session(self, pid, timeout=15, engine="claude"):
@@ -198,6 +204,7 @@ class RelayMachine:
     def state(self):
         with self._lock:
             return {"machine": self.machine_id, "connected": self.connected, "boot": None,
+                    "synced": self.synced,
                     "projects": [dict(p) for p in self.projects.values()],
                     "sessions": [dict(s) for s in self.sessions.values()],
                     "last_answer": dict(self.last_answer),
@@ -361,7 +368,7 @@ class RelayFleet:
                         self.machines[mid] = RelayMachine(mid, self)
                         prime.append(mid)               # new machine → pull state
                     elif not mm.connected:
-                        mm.connected = True
+                        mm.connected, mm.synced = True, False
                         prime.append(mid)               # reconnected → re-pull state
                 for mid, mm in self.machines.items():
                     if mid not in live:

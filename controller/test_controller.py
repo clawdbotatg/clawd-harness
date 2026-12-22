@@ -21,8 +21,6 @@ from .mock_harness import MockHarness, TOKEN
 from .verbs import Guard, Verbs
 from .world import World
 
-PORT = 8893
-
 
 def _wait(pred, timeout=6.0, what=""):
     end = time.time() + timeout
@@ -50,7 +48,7 @@ def main():
             print(f"  ✗ {name}: {e}")
             failures.append(name)
 
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     mock.state.add_session(title="existing work")        # c1, idle
     ledger = TaskLedger(tempfile.mktemp(suffix=".jsonl"))
     client = HarnessClient("self", mock.url, TOKEN).start()
@@ -250,12 +248,38 @@ def main():
               what="c1 to leave the working rollup")
     check("sweep's working rollup tracks a mid-turn session", t_sweep_sees_working)
 
+    def t_task_for_cid():
+        old = ledger.create_task("old")["id"]
+        new = ledger.create_task("new")["id"]
+        off = ledger.create_task("dropped")["id"]
+        for t in (old, new, off):
+            ledger.assign(t, "c-shared", "self")
+        ledger.set_status(off, "cancelled")
+        assert ledger.task_for_cid("c-shared") == new
+        ledger.audit("ask", {}, {"ok": False, "error": "why not"})
+        assert ledger.recent_actions(1)[0]["error"] == "why not"
+    check("task_for_cid: newest live task, not a cancelled one; audit keeps the error",
+          t_task_for_cid)
+
     def t_rate_limit():
         g = Guard(autonomy="auto", rate_per_min=3)
         v = Verbs(world, ledger, clients, g)
         oks = [v.ask("self", "c1", f"m{i}")["ok"] for i in range(5)]
         assert oks.count(True) == 3 and oks.count(False) == 2, oks
     check("rate limiter caps writes per target", t_rate_limit)
+
+    def t_dead_socket():
+        # a send while redialing used to go into the old socket and say True
+        lone_mock = MockHarness(0).start()
+        lone = HarnessClient("lone", lone_mock.url, TOKEN).start()
+        _wait(lambda: lone.connected and lone.state()["synced"], what="lone client")
+        lone_mock.stop()
+        lone_mock._srv.server_close()
+        lone._sock.shutdown(2)
+        _wait(lambda: not lone.connected, what="the disconnect")
+        assert lone.send_message("c1", "hi") is False and lone._wfile is None
+        lone.stop()
+    check("a send while the link is down is not reported as sent", t_dead_socket)
 
     client.stop()
     mock.stop()

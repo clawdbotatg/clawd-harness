@@ -83,7 +83,7 @@
   <section id="s-tools">
     <h2>Tools the PM can call <span class="muted">— run any of them yourself</span></h2>
     <p class="muted">Writes go through the same autonomy gate as the bot. To actually execute a write,
-       tick <code>confirm</code> (and the controller must not be in read-only mode).</p>
+       set <code>confirm</code> to true (and the controller must not be in read-only mode).</p>
     <div id="tools"></div>
   </section>
 
@@ -171,8 +171,9 @@ async function loadTools(){
     const fields = Object.entries(props).map(([k,sc]) => {
       const r = req.has(k) ? ' *' : '';
       if (sc.type === 'boolean')
-        return `<div class="fld"><label>${esc(k)}${r}</label><input type="checkbox" data-k="${esc(k)}" data-bool="1"></div>`;
-      return `<div class="fld"><label>${esc(k)}${r}</label><input type="text" data-k="${esc(k)}" placeholder="${esc(sc.type||'string')}"></div>`;
+        return `<div class="fld"><label>${esc(k)}${r}</label><select data-k="${esc(k)}" data-t="json"><option value="">default</option><option>true</option><option>false</option></select></div>`;
+      const json = ['array','object','integer','number'].includes(sc.type) ? ' data-t="json"' : '';
+      return `<div class="fld"><label>${esc(k)}${r}</label><input type="text" data-k="${esc(k)}"${json} placeholder="${esc(sc.type||'string')}"></div>`;
     }).join('') || '<div class="muted">no arguments</div>';
     el.innerHTML = `<div class="hd"><span class="nm">${esc(t.name)}</span><span class="ds">${esc(t.description)}</span></div>
       <div class="body">${fields}<div class="row"><button class="act run">Run ▶</button></div><pre class="out muted">—</pre></div>`;
@@ -180,12 +181,13 @@ async function loadTools(){
     el.querySelector('.run').onclick = async (e) => {
       e.stopPropagation();
       const args = {};
-      el.querySelectorAll('input[data-k]').forEach(inp => {
-        if (inp.dataset.bool) { if (inp.checked) args[inp.dataset.k] = true; }
-        else if (inp.value.trim() !== '') args[inp.dataset.k] = inp.value.trim();
-      });
       const out = el.querySelector('.out'); out.textContent = 'running…'; out.className='out';
       try {
+        // everything but a plain string is typed as JSON (a list, a number, true/false)
+        el.querySelectorAll('[data-k]').forEach(inp => {
+          const v = inp.value.trim();
+          if (v !== '') args[inp.dataset.k] = inp.dataset.t ? JSON.parse(v) : v;
+        });
         const r = await jpost('api/tool', {name: t.name, args});
         out.textContent = JSON.stringify(r.result, null, 2);
       } catch(err){ out.textContent = String(err); out.className='out err'; }

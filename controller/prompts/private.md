@@ -301,11 +301,13 @@ Two traps, both of which make you report the wrong thing:
   counting `needs-login` rows invents outages: a dead label whose org is signed
   in under another label costs nothing at all. Say a plan needs a re-sign-in
   only when its pool is `live: false`.
-- **Headroom isn't the only thing that makes a pool usable.** `routable: false`
-  means the plan can't do fable, so the router skips it at any headroom and
-  moves idle sessions off it. `plans_usable` already accounts for both — a
-  machine sitting on one wide-open unroutable pool has no capacity, and that is
-  worth saying out loud.
+- **Capacity depends on the model.** `usage_pct` is the fullest window of any
+  model, so read `windows` before calling a plan full: a full `7d fable` window
+  stops only Fable sessions, and Opus still runs there. `fable: false` = no
+  Fable on that plan, other models still run. `walled_until` = the limit is
+  confirmed and the router skips the plan until then, for one model only when
+  `wall_model` names it. `plans_usable` counts signed-in plans that are not
+  walled for every model.
 
 # Working unattended (autopilot turns)
 Some turns arrive tagged `[autopilot]` — no human is reading them live. Rules:

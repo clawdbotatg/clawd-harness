@@ -8,9 +8,12 @@ Proves the box-resident controller sees a machine's projects/sessions and can
 drive it (send + spawn) over the trusted plaintext path *while E2E is required*
 for mobiles. No real claude. Run: python3 -m controller.test_relay_fleet
 """
+import glob
 import json
 import os
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,9 +22,11 @@ import time
 from .mock_harness import MockHarness, TOKEN as HARNESS_TOKEN
 from .relay_client import RelayFleet
 
-FLEET_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fleet")
-RELAY_PORT = "8795"
-HARNESS_PORT = 8794
+SRC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fleet")
+# Set in main(): a throwaway copy of fleet/*.py. relay.py and worker.py keep state
+# files next to themselves, and a real fleet.env there beats our env (the worker
+# re-execs with it) and would point this test's worker at the real relay.
+FLEET_DIR = None
 CTL_TOKEN = "ctl-secret"
 WORKER_TOKEN = "wk"
 procs = []
@@ -29,7 +34,10 @@ procs = []
 
 def spawn(args, env):
     p = subprocess.Popen([sys.executable, *args], cwd=FLEET_DIR,
-                         env={**os.environ, **env},
+                         env={**{k: v for k, v in os.environ.items()
+                                 if not k.startswith(("FLEET_", "HARNESS_"))},
+                              "HOME": os.path.dirname(FLEET_DIR),
+                              "FLEET_SELF_RESTART": "0", "FLEET_HARNESS_KICK": "0", **env},
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     procs.append(p)
     return p
@@ -44,7 +52,14 @@ def wait(pred, timeout=8.0, what=""):
     raise AssertionError(f"timeout waiting for {what}")
 
 
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return str(s.getsockname()[1])
+
+
 def main():
+    global FLEET_DIR
     failures = []
 
     def check(name, fn):
@@ -55,30 +70,35 @@ def main():
             print(f"  ✗ {name}: {e}")
             failures.append(name)
 
-    mock = MockHarness(HARNESS_PORT).start()
+    mock = MockHarness(0).start()
+    relay_port = free_port()
     mock.state.add_session(title="remote work")          # c1
     mock.state.add_closed(title="finished thing", reason="wrapped")   # c2
 
     # 🔥 a seeded relay prefs file: proves the relay hands irons to role=controller
     tmp = tempfile.mkdtemp(prefix="ctl-relay-")
+    FLEET_DIR = os.path.join(tmp, "fleet")
+    os.mkdir(FLEET_DIR)
+    for f in glob.glob(os.path.join(SRC_DIR, "*.py")):
+        shutil.copy(f, FLEET_DIR)
     prefs = os.path.join(tmp, "prefs.json")
     with open(prefs, "w") as f:
         json.dump({"inactive": [], "irons": [{"id": "i1", "title": "Demo iron",
                    "keys": ["github.com/clawdbotatg/demo"], "created": 0}]}, f)
 
-    spawn(["relay.py"], {"FLEET_PORT": RELAY_PORT, "FLEET_BIND": "127.0.0.1",
+    spawn(["relay.py"], {"FLEET_PORT": relay_port, "FLEET_BIND": "127.0.0.1",
                          "FLEET_CONTROLLER_TOKEN": CTL_TOKEN, "FLEET_WORKER_TOKEN": WORKER_TOKEN,
-                         "FLEET_REQUIRE_PASSKEY": "0", "FLEET_PASSKEY_FILE": "/tmp/ctl-pk.json",
+                         "FLEET_REQUIRE_PASSKEY": "0", "FLEET_PASSKEY_FILE": os.path.join(tmp, "pk.json"),
                          "FLEET_PREFS_FILE": prefs,
                          "FLEET_TODOS_FILE": os.path.join(tmp, "todos.json")})
     time.sleep(1.2)
     spawn(["worker.py", "--machine", "mockbox", "--host", "mock",
-           "--harness", f"ws://127.0.0.1:{HARNESS_PORT}", "--harness-token", HARNESS_TOKEN],
-          {"FLEET_RELAY": f"ws://127.0.0.1:{RELAY_PORT}", "FLEET_WORKER_TOKEN": WORKER_TOKEN,
+           "--harness", mock.url, "--harness-token", HARNESS_TOKEN],
+          {"FLEET_RELAY": f"ws://127.0.0.1:{relay_port}", "FLEET_WORKER_TOKEN": WORKER_TOKEN,
            "FLEET_CTL_ALLOW": "1", "FLEET_E2E_REQUIRE": "1"})   # E2E ON — trusted path must still work
     time.sleep(1.8)
 
-    fleet = RelayFleet(f"ws://127.0.0.1:{RELAY_PORT}", CTL_TOKEN).start()
+    fleet = RelayFleet(f"ws://127.0.0.1:{relay_port}", CTL_TOKEN).start()
 
     def t_connect():
         wait(lambda: fleet.connected, what="controller→relay connect")

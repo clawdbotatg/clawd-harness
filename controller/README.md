@@ -36,7 +36,7 @@ python3 -m controller mcp
   `.clawd-controller.model.txt`).
 - **Tools** — every tool the PM can call, with its schema, and a form to **run any
   of them yourself** and see the raw result. Writes still pass the autonomy gate
-  (tick `confirm`).
+  (set `confirm` to true).
 - **What the PM sees** — the raw `world` / `attention` / `tasks` / `notifications`
   JSON the brain reads.
 
@@ -145,8 +145,8 @@ A verb returns the deep link three ways so any client can use it: an absolute
 `url`, plus a host-relative `path` + `port` that the browser **rebuilds against
 its own hostname** — so a link minted on `127.0.0.1` still works when you opened
 the PM over the LAN from your phone. The link is the harness's own hash route
-(`#/p/<pid>/s/<cid>` transcript, `…/tty` terminal, `#/p/<pid>` a project), so a
-reload lands back on the same session. Pass `view:"tty"` for the terminal.
+(`#/p/<pid>/s/<cid>` a session, opening on its terminal; `#/p/<pid>` a project),
+so a reload lands back on the same session.
 
 The HTTP origin is derived from the harness WS URL (`ws→http`); override with
 `CONTROLLER_HARNESS_HTTP` if the UI lives at a different origin than the WS
@@ -157,7 +157,8 @@ endpoint (e.g. behind the relay).
 Read: `get_world`, `find`, `transcript_tail`, `peek_screen`, `sweep`,
 `get_attention`, `get_pins`, `get_accounts`, `get_irons`, `get_warm`,
 `get_closed`, `session_digest`, `open_session`, `open_project`, `list_tasks`,
-`get_task`, `get_step_output`, `get_notes`.
+`get_task`, `get_step_output`, `get_notes`, `present_decisions` (draws needs-you
+cards).
 Write: `create_task`, `set_task_status`, `note_task`, `assign`, `ask`,
 `answer_prompt`, `interrupt`, `spawn`, `close`, `reopen`, `wrap`, `check`, `pin`,
 `create_project`, `clone_project`, `external_project`, `add_local_project`,
@@ -233,6 +234,7 @@ force-closed. Completion sets the task to `review` and pushes the report.
 | `CONTROLLER_AUTOPILOT` | `0` | `1` = Reactor events trigger budgeted PM turns (`autopilot.py`); tune with `CONTROLLER_AUTOPILOT_*` |
 | `CONTROLLER_SWEEP_EVERY` | `0` | seconds between scheduled sweeps (0 = off) |
 | `CONTROLLER_DIGEST_WINDOW` | `900` | one batched "needs you" push per window |
+| `CONTROLLER_ESCALATIONS` | `~/.clawd-controller/escalations.json` | escalations waiting for that push, so a restart or a failed send keeps them |
 | `CONTROLLER_AGENT_HOME` / `CONTROLLER_MEMORY_DIR` | `~/.clawd-controller/…` | the PM's own cwd and memory dir, outside the repo |
 
 The full list, with the reasons, is `config.py`.
@@ -257,6 +259,7 @@ python3 -m controller.test_relay_fleet  # the trusted-control path through the r
 python3 -m controller.test_telegram     # Telegram bridge (mock Bot API)
 python3 -m controller.test_pm_visibility # irons, closed history, what's warm
 python3 -m controller.test_refusals     # a harness "no" is not reported as done
+python3 -m controller.test_decisions    # needs-you cards and their buttons
 python3 -m controller.test_voice        # the voice PM's server half
 ```
 
@@ -275,7 +278,8 @@ log) · `verbs.py` (intent verbs + guard) · `refusals.py` (hearing a harness
 claude-p-agent) · `prompts/` (the persona, by trust level, plus the PM home's
 `CLAUDE.pm.md`) · `events.py` (Reactor: hooks → higher-level events) ·
 `autopilot.py` (Reactor events → budgeted PM turns) · `notes.py` (priorities +
-scoped notes) · `naming.py` (AI thread titles) · `telegram.py` (Telegram
+scoped notes) · `decisions.py` (needs-you cards) · `limits.py` (reading a
+usage-limit wall) · `naming.py` (AI thread titles) · `telegram.py` (Telegram
 bridge) · `voice.py` (realtime voice front-end) · `chat_server.py` +
 `chat.html` + `debug.html` (chat UI + inspector) · `threads.py` (PM
 conversation threads) · `config.py` (every knob) · `mock_harness.py` (test

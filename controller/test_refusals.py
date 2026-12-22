@@ -24,8 +24,6 @@ from .relay_client import RelayMachine
 from .verbs import Guard, Verbs
 from .world import World
 
-PORT = 8905
-
 
 def _wait(pred, timeout=6.0, what=""):
     end = time.time() + timeout
@@ -51,7 +49,7 @@ def main():
             print(f"  ✗ {name}: {type(e).__name__}: {e}")
             failures.append(name)
 
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     st = mock.state
     cid = st.add_session(title="work")
     other = st.add_session(title="other")
@@ -150,6 +148,33 @@ def main():
         assert m.wrap_session("c9") == "not connected"
         assert time.time() - t0 < 0.3, "not-connected must not wait"
     check("fleet: RelayMachine hears the refusal; offline answers at once", t_relay)
+
+    def t_offline_machine():
+        # the relay link is up, the machine is not: the relay drops the frame,
+        # and every write used to come back as done
+        out = []
+        f = relay_client.RelayFleet("ws://relay.invalid", "x")
+        f.send = lambda obj: out.append(obj) or True
+        roster = lambda on: f._on_frame(  # noqa: E731
+            {"type": "machines", "machines": [{"id": "boxc", "online": on}]})
+        roster(True)
+        assert f.machines["boxc"].state()["synced"] is False
+        f._on_frame({"type": "machineMsg", "machine": "boxc", "msg": {
+            "type": "sessions", "sessions": [{"cid": "c1", "pid": "p1"}]}})
+        assert f.machines["boxc"].state()["synced"] is True
+        v = Verbs(World(f.machines, ledger), ledger, f.machines, Guard(autonomy="auto"))
+        assert v.ask("boxc", "c1", "hi")["ok"] is True
+        roster(False)
+        out.clear()
+        for r in (v.ask("boxc", "c1", "hi"), v.close("boxc", "c1"), v.pin("boxc", "c1"),
+                  v.wrap("boxc", "c1")):
+            assert r["ok"] is False and "not connected" in r["error"], r
+        t0 = time.time()
+        assert f.machines["boxc"].transcript_tail("c1")["error"] == "not connected"
+        assert time.time() - t0 < 1 and not out, out
+        roster(True)                    # back, but its session list is still old
+        assert f.machines["boxc"].state()["synced"] is False
+    check("fleet: a write to an offline machine is not reported as done", t_offline_machine)
 
     mock.stop()
     print()

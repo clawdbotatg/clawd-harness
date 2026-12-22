@@ -38,8 +38,6 @@ from .threads import Threads
 from .verbs import Guard, Verbs
 from .world import World
 
-PORT = 8907          # unused by the other controller tests (they run side by side)
-
 
 def _wait(pred, timeout=6.0, what=""):
     end = time.time() + timeout
@@ -63,7 +61,7 @@ def main():
             print(f"  ✗ {name}: {type(e).__name__}: {e}")
             failures.append(name)
 
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     c_ans = mock.state.add_session(title="tax export", status="blocked",
                                    waiting=True, blocked_on="CSV or PDF?")
     c_close = mock.state.add_session(title="old spike", blocked_on="keep this?")
@@ -141,6 +139,11 @@ def main():
         sw = verbs.sweep()
         assert c_leave not in [i["cid"] for i in sw["items"]], sw["items"]
         assert [x["cid"] for x in sw["left_open"]] == [c_leave], sw
+        att = [i["cid"] for i in verbs.get_attention()["items"]]
+        assert att and c_leave not in att, att
+        assert verbs.get_world()["attention_count"] == len(att), att
+        # it must not use up the sweep's cap either
+        assert len(verbs.sweep(max_items=len(att))["items"]) == len(att)
         r = verbs.present_decisions([{"machine": "self", "cid": c_leave,
                                       "question": "Merge the refactor now?"}])
         assert r["presented"] == [] and "leave open" in r["skipped"][0]["why"], r
@@ -234,6 +237,7 @@ def main():
         assert "dirty tree" not in store.note_for_pm()[0]
         r = verbs.decide(doc[c_stuck], "close")
         assert r["ok"] and r["card"]["state"] == "closed" and not r["card"]["note"], r
+        assert "closed and ignored" in store.note_for_pm()[0]   # not "did NOT close"
         store.told([doc[c_stuck]])
     check("Document and close that never closes: back to open with a note, PM told",
           t_document_stuck)
@@ -262,6 +266,62 @@ def main():
         assert seen[-1] == "thanks", "choices are told once, not every turn"
         assert "cards" not in threads.messages()[-1], "a plain reply carries no cards"
     check("the PM's next turn is told each choice, once; cards ride the reply", t_pm_sees_choices)
+
+    def t_change_during_a_turn():
+        # a card that changes while the turn runs: the PM read the old state
+        d = verbs.present_decisions([{"machine": "self", "cid": c_ans,
+                                      "question": "mid-turn?"}])["presented"][0]["id"]
+        store.resolve(d, "documenting", doc_at=time.time(), gone_at=0)
+
+        def slow(text):
+            assert "document and close" in text, text
+            store.resolve(d, "open", doc_failed=True, note="did not finish")
+            return {"reply": "ok", "trace": []}
+        th = Threads(None)
+        turn_with_cards(th, store, th.current, "hi", slow)
+        note, told = store.note_for_pm()
+        assert told == [d] and "did NOT close" in note, note
+        store.resolve(d, "superseded", told=True)
+    check("a card that changes during a PM turn is told on the next one",
+          t_change_during_a_turn)
+
+    def t_one_press_at_a_time():
+        d = verbs.present_decisions([{"machine": "self", "cid": c_ans,
+                                      "question": "twice?"}])["presented"][0]["id"]
+        sent, real = [], client.send_message
+
+        def slow_send(cid, text):
+            sent.append(text)
+            time.sleep(0.4)
+            return True
+        client.send_message = slow_send
+        out = []
+        try:
+            ts = [threading.Thread(target=lambda t=t: out.append(verbs.decide(d, "answer", t)))
+                  for t in ("one", "two")]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(5)
+        finally:
+            client.send_message = real
+        assert len(sent) == 1 and sorted(r["ok"] for r in out) == [False, True], (sent, out)
+        store.resolve(d, "superseded", told=True)
+    check("two devices pressing one card: only one press runs", t_one_press_at_a_time)
+
+    def t_unsynced_is_not_gone():
+        d = verbs.present_decisions([{"machine": "self", "cid": c_ans,
+                                      "question": "sync?"}])["presented"][0]["id"]
+        store.resolve(d, "documenting", doc_at=time.time(), gone_at=time.time() - 60)
+        real = client.state
+        client.state = lambda: dict(real(), sessions=[], closed=[], synced=False)
+        try:
+            verbs.settle_decisions()
+        finally:
+            client.state = real
+        assert store.get(d)["state"] == "documenting", store.get(d)
+        store.resolve(d, "superseded", told=True)
+    check("no session list yet is not 'documented and closed'", t_unsynced_is_not_gone)
 
     def t_supersede():
         old = threads.messages()[1]["cards"][0]

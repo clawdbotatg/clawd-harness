@@ -46,6 +46,7 @@ class HarnessClient:
         self.closed = []
         self.boot = None
         self.connected = False
+        self.synced = False       # a `sessions` frame has landed since (re)connect
 
         self._state_lock = threading.RLock()
         self._wfile = None
@@ -81,6 +82,7 @@ class HarnessClient:
         while not self._stop:
             try:
                 sock, rfile, wfile = client_connect(self._url())
+                self.synced = False
                 self._sock, self._wfile, self.connected = sock, wfile, True
                 backoff = 0.5
                 self.send({"type": "list"})
@@ -103,6 +105,12 @@ class HarnessClient:
                         continue
             except Exception:
                 pass
+            try:
+                if self._sock:
+                    self._sock.close()   # don't leak the fd across redials
+            except OSError:
+                pass
+            self._sock, self._wfile = None, None   # sends must fail while redialing
             self.connected = False
             self._flush_pending("disconnected")
             self.on_change(self.machine_id, "disconnected")
@@ -121,6 +129,7 @@ class HarnessClient:
                 self.projects = {p["pid"]: p for p in f.get("projects", [])}
             elif t == "sessions":
                 self.sessions = {s["cid"]: s for s in f.get("sessions", [])}
+                self.synced = True
             elif t == "accounts":
                 self.accounts = f
             elif t == "irons":
@@ -284,6 +293,7 @@ class HarnessClient:
             return {
                 "machine": self.machine_id,
                 "connected": self.connected,
+                "synced": self.synced,
                 "boot": self.boot,
                 "projects": [dict(p) for p in self.projects.values()],
                 "sessions": [dict(s) for s in self.sessions.values()],

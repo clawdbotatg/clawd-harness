@@ -10,27 +10,27 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 from .mock_harness import MockHarness, TOKEN
 
-PORT = 8897
-
 
 def main():
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     mock.state.add_session(title="work")
+    tmp = tempfile.mkdtemp(prefix="ctl-stdio-")
     env = dict(os.environ)
-    env.update({"CONTROLLER_HARNESS_WS": f"ws://127.0.0.1:{PORT}",
+    env.update({"CONTROLLER_HARNESS_WS": mock.url,
                 "CONTROLLER_HARNESS_TOKEN": TOKEN,
-                "CONTROLLER_LEDGER": "/tmp/ctrl-stdio-test.jsonl",
+                "CONTROLLER_LEDGER": os.path.join(tmp, "tasks.jsonl"),
+                "CONTROLLER_NOTES": os.path.join(tmp, "notes.json"),
+                "CONTROLLER_DECISIONS": os.path.join(tmp, "decisions.json"),
                 # force direct mode + no proxy: a `.env.controller` at the repo
                 # root (box config) or a live local serve must not hijack the
                 # subprocess away from the mock harness
                 "CONTROLLER_RELAY": "",
                 "CONTROLLER_MCP_PROXY": ""})
-    if os.path.exists("/tmp/ctrl-stdio-test.jsonl"):
-        os.remove("/tmp/ctrl-stdio-test.jsonl")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     proc = subprocess.Popen([sys.executable, "-m", "controller", "mcp"],
                             cwd=root, env=env, stdin=subprocess.PIPE,

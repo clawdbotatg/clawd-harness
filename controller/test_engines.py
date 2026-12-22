@@ -29,8 +29,6 @@ from .mock_harness import MockHarness, TOKEN
 from .verbs import Guard, Verbs
 from .world import World
 
-PORT = 8896
-
 
 def _wait(pred, timeout=6.0, what=""):
     end = time.time() + timeout
@@ -60,7 +58,7 @@ def main():
             print(f"  ✗ {name}: {e}")
             failures.append(name)
 
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     c_claude = mock.state.add_session(title="claude work")
     c_codex = mock.state.add_session(title="codex review", engine="codex")
     mock.state.transcripts[c_codex] = [
@@ -162,6 +160,23 @@ def main():
         assert pool["labels"] == ["alpha", "alpha-old"] and pool["live"], pool
         # there is deliberately no verb to move accounts around
         assert not any(n.startswith("account") for n in dir(verbs))
+        # routing is per model: a plan without Fable, or with only its Fable
+        # window walled, still takes Opus sessions; a full wall does not
+        frame = mock.state.accounts_frame()
+        a, b = frame["accounts"][:2]
+        far = time.time() + 3600
+        a.update(routable=False, walledUntil=far, wallKind="weekly", wallModel="fable")
+        b.update(walledUntil=far, wallKind="weekly", wallModel="")
+        real, client.accounts = client.accounts, frame
+        try:
+            m = verbs.get_accounts()["machines"][0]
+        finally:
+            client.accounts = real
+        pa, pb = m["pools"]
+        assert pa["fable"] is False and pa["wall_model"] == "fable", pa
+        assert pa["windows"] and "T" in pa["walled_until"], pa
+        assert "fable" not in pb and pb["wall_model"] == "", pb
+        assert m["plans_usable"] == 1, m
     check("get_accounts reports plan headroom + the codex card (read-only)",
           t_accounts)
 

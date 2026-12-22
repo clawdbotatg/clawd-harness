@@ -94,6 +94,26 @@ def main():
         assert new_id not in {tid}
     check("threads round-trip through disk (survive restart)", t_persist_roundtrip)
 
+    def t_auto_thread():
+        # found by title, the autopilot's thread was lost as soon as it was
+        # renamed or cleared, and the next turn made a second one
+        th = Threads(path)
+        cur = th.current
+        tid = th.auto_thread("auto")
+        assert th.current == cur and th.auto_thread("auto") == tid
+        th.set_name(tid, title="something else")
+        assert th.auto_thread("auto") == tid
+        th.set_name(tid, title="auto")
+        th.record("me", "hello", tid=tid)
+        th.clear(tid)
+        assert th.get(tid)["title"] == "auto" and not th.messages(tid), th.get(tid)
+        th.persist()
+        assert Threads(path).auto_thread("auto") == tid
+        # a file from before the flag: matched by title, then flagged
+        th.threads[tid]["auto"] = False
+        assert th.auto_thread("auto") == tid and th.get(tid)["auto"]
+    check("the autopilot thread survives a rename, a clear and a restart", t_auto_thread)
+
     try:
         os.remove(path)
     except OSError:

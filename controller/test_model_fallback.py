@@ -49,6 +49,11 @@ class Engine:
         x = list(extra_args or [])
         model = x[x.index("--model") + 1] if "--model" in x else ""
         self.calls.append((model, user_text))
+        # the real CLI streams its text (a wall too) before the turn returns
+        say = self.wall if model in self.walled else f"answer from {model}"
+        if kw.get("on_event"):
+            kw["on_event"]({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": say}]}})
         if model in self.walled:
             if self.as_text:
                 return {"text": self.wall, "num_turns": 1}
@@ -94,7 +99,7 @@ def main():
             assert "hit your" not in out["reply"], out
             note = out["reply"].splitlines()[-1]
             assert "Opus 5.6" in note and "Fable 5.2" in note and "21:00 UTC" in note, note
-            assert ("final", "answer from claude-opus-5-6") in seen, seen
+            assert ("text", "answer from claude-opus-5-6") in seen, seen
             assert ("text", note) in seen, seen
             assert not any("hit your" in t for _k, t in seen), seen
 
@@ -122,6 +127,19 @@ def main():
         out = b.chat("hello")
         assert eng.calls[-1] == (PRIMARY, "hello"), eng.calls
         assert out["reply"] == f"answer from {PRIMARY}", out
+
+    def two_threads_share_the_wall():
+        # the second thread hitting the wall used to make the first one forget
+        eng = Engine(walled={PRIMARY})
+        b = _brain(eng)
+        b.chat("a1")
+        b.conversation_key = "pm-t2"
+        b.chat("b1")                              # tries the primary once itself
+        eng.calls.clear()
+        for key in ("pm-t1", "pm-t2", "pm-t1"):
+            b.conversation_key = key
+            b.chat(key)
+        assert [m for m, _ in eng.calls] == ["claude-opus-5-6"] * 3, eng.calls
 
     def state_survives_restart():
         eng = Engine(walled={PRIMARY})
@@ -187,6 +205,7 @@ def main():
     check("stays on the fallback, returns to the primary after the reset",
           stays_on_fallback_until_reset)
     check("a fresh thread tries the primary first", fresh_thread_tries_primary_first)
+    check("two threads on the fallback do not reset each other", two_threads_share_the_wall)
     check("fallback state survives a restart; set_model clears it", state_survives_restart)
     check("both models walled: clean line, no raw wall", both_walled_is_a_clean_line)
     check("non-limit errors do not fall back", other_errors_do_not_fall_back)

@@ -119,7 +119,11 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
             if path == "/api/world":
                 return self._send(200, verbs.get_world())
             if path == "/api/attention":
-                return self._send(200, verbs.get_attention())
+                items = verbs.get_attention()["items"]
+                for it in items:             # deep links for the page's "open"
+                    it["link"] = verbs._harness_link(it.get("pid"), it["cid"],
+                                                     machine=it["machine"])
+                return self._send(200, {"items": items})
             if path == "/api/tasks":
                 return self._send(200, verbs.list_tasks())
             if path == "/api/notifications":

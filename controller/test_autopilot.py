@@ -16,8 +16,10 @@ Run:  python3 -m controller.test_autopilot
 import os
 import sys
 import tempfile
+import threading
 import time
 
+from .agent import EMPTY_TURN_FALLBACK
 from .autopilot import Autopilot
 from .ledger import TaskLedger
 from .notes import NotesStore
@@ -127,8 +129,11 @@ def main():
             pause()
             ap.feed({"kind": "blocked", "machine": "m3", "cid": "c-paused",
                      "summary": "parked while paused"})
-            unpause()
             n += 1
+            end = time.time() + 5               # sent from its own thread
+            while len(raw()) < n and time.time() < end:
+                time.sleep(0.01)
+            unpause()
             assert len(raw()) == n and "m3/c-paused: parked while paused" in raw()[-1], raw()
             assert not ap._q, ap._q                  # pinged, not queued for later
         # a triage turn that dies is not "acting" either
@@ -138,6 +143,14 @@ def main():
         boom._handle({"kind": "blocked", "machine": "m3", "cid": "c-boom",
                       "summary": "turn will crash"})
         assert "m3/c-boom: turn will crash" in raw()[-1], raw()
+        # the brain reports most failures as text, not as an exception
+        for i, reply in enumerate(("⚠️ Opus 5.6 is at its usage limit.", EMPTY_TURN_FALLBACK)):
+            dead = Autopilot(lambda kind, prompt: reply, None, ledger, guard,
+                             notify=pings.append, enabled=True,
+                             toggle_path=tempfile.mktemp(suffix=".txt"))
+            dead._handle({"kind": "blocked", "machine": "m3", "cid": f"c-dead{i}",
+                          "summary": "nobody looked"})
+            assert f"m3/c-dead{i}: nobody looked" in raw()[-1], raw()
         assert len(turns) == t, turns
     check("blocked with no triage turn (paused/cooldown/budget/echo) still pings",
           t_raw_ping_when_not_acting)
@@ -156,6 +169,38 @@ def main():
         assert "2 item(s)" in pings[-1], pings[-1]
         assert ap.flush_digest() == 0                       # empty → no push
     check("escalations batch into ONE digest push", t_digest)
+
+    def t_escalations_kept():
+        # queued items lived in memory only, and a failed push threw them away
+        path = os.path.join(tempfile.mkdtemp(), "home", "esc.json")
+        up, got = [False], []
+
+        def notify(text):
+            if up[0]:
+                got.append(text)
+            return up[0]
+        mk = lambda: Autopilot(run_pm, None, ledger, guard, notify=notify,  # noqa: E731
+                               toggle_path=tempfile.mktemp(), escalations_path=path)
+        one = mk()
+        assert one.escalate({"question": "merge?", "urgency": "digest"})["queued"] == 1
+        assert one.escalate({"question": "on fire", "urgency": "now"})["queued"] == 2
+        assert one.flush_digest() == 0 and len(one.escalations) == 2
+        two = mk()                                          # a restart
+        up[0] = True
+        assert two.flush_digest() == 2 and "merge?" in got[0] and "on fire" in got[0], got
+        assert mk().escalations == []
+    check("escalations survive a failed push and a restart", t_escalations_kept)
+
+    def t_feed_never_blocks():
+        gate = threading.Event()
+        slow = Autopilot(run_pm, None, ledger, guard, notify=lambda t: gate.wait(5),
+                         enabled=False, toggle_path=tempfile.mktemp())
+        t0 = time.time()
+        slow.feed({"kind": "blocked", "machine": "m1", "cid": "c1", "summary": "x"})
+        took = time.time() - t0
+        gate.set()
+        assert took < 1, took
+    check("a slow push does not hold up the fleet link's reader", t_feed_never_blocks)
 
     def t_no_channel():
         # Telegram unset: nothing can be pushed. The verb must say so (it used

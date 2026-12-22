@@ -26,8 +26,6 @@ from .relay_client import RelayFleet
 from .verbs import Guard, Verbs, WRITE_VERBS
 from .world import World
 
-PORT = 8903
-
 
 def _wait(pred, timeout=6.0, what=""):
     end = time.time() + timeout
@@ -53,7 +51,7 @@ def main():
             failures.append(name)
 
     now = time.time()
-    mock = MockHarness(PORT).start()
+    mock = MockHarness(0).start()
     st = mock.state
     st.projects["p2"] = dict(st.projects["p1"], pid="p2", name="other",
                              repoUrl="https://github.com/clawdbotatg/other.git")
@@ -170,6 +168,9 @@ def main():
         got = [s["cid"] for s in hour["sessions"]]
         assert c_mid in got and c_cold not in got, got
         assert hour["since"] == "last 0.5h" and hour["older_left_out"] >= 1, hour
+        for bad in ("24h", "yesterday"):             # used to mean "no filter"
+            r = verbs.get_warm(since=bad)
+            assert r["ok"] is False and bad in r["error"], r
         today = verbs.get_warm(since="today")
         assert today["since"].startswith("today (since ") and "older_left_out" in today, today
     check("get_warm: promptedAt||lastActive order, pinned excluded", t_warm)
