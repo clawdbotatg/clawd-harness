@@ -5,8 +5,8 @@
 //
 // It lands on `#/pins` — a top-level view like the PM tab — so it subscribes to
 // nothing and claims no PTY size. The pins it filters are FAKES injected into
-// `sessionList` (the splashprobe pattern): no real session is touched, and the
-// next real `sessions` frame washes the fakes away regardless.
+// `sessionList` (the splashprobe pattern): no real session is touched. Server
+// frames are held off while the fakes are in.
 //
 // What it asserts — the ways this widget can be broken:
 //   1. the box exists in #pinhead, OUTSIDE #pinboard (the board repaints with
@@ -86,6 +86,10 @@ const r = await page.evaluate(async () => {
     { cid: '__pf3', pid: 'self', title: 'quick prompt chips', digest: 'reordered the array',
       pinned: Date.now() / 1000 - 180, alive: false, promptCount: 2, engine: 'codex' },
   ];
+  // A real `sessions` frame landing mid-drill puts the harness's own pins on the
+  // board (2026-12-21: "0/17"), so frames are held off until the fakes are out.
+  const receive = handleJson;
+  handleJson = () => {};
   const saved = sessionList;
   sessionList = FAKE;
   const origFocus = window.focusSession;
@@ -125,6 +129,7 @@ const r = await page.evaluate(async () => {
   } finally {
     window.focusSession = origFocus;
     sessionList = saved;
+    handleJson = receive;
     setPinFilter('');
     renderPinsUI();
   }

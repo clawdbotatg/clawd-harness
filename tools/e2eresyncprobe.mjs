@@ -201,6 +201,27 @@ mat = await page.evaluate(m => localStorage.getItem('cc_e2e_rs_' + m), M);
 check('resume refused → material cleared, channel dropped', gone && !mat, JSON.stringify({ gone, mat }));
 check('…and no background handshake / passkey prompt', (await ctl('e2e.hello')).length === 0 && await page.$eval('#passkey', e => e.hidden));
 
+// -- 6. a replaced socket whose close arrives LATE must not touch the new link ----
+await page.evaluate(({ m, master }) => {
+  localStorage.setItem('cc_e2e_rs_' + m, JSON.stringify({ id: 'probe-rs', master, exp: Date.now() + 3600e3 }));
+  delete e2eFailUntil[m];
+  const old = ws;
+  old.close = function () { this.readyState = 2; setTimeout(() => { this.readyState = 3; this.onclose && this.onclose({}); }, 1200); };
+  teardownAndReconnect();
+}, { m: M, master: MASTER });
+await page.waitForTimeout(300);
+await rx(ROSTER);
+await page.waitForTimeout(200);
+await rx(await resumed(b64u(randomBytes(32))));
+await page.waitForTimeout(300);
+c = await chan();
+check('the new socket resumes its channel', c && c.status === 'open', JSON.stringify(c));
+const instNew = c && c.inst;
+await page.waitForTimeout(1200);
+c = await chan();
+check('the old socket\'s late close leaves the new channel open', c && c.status === 'open' && c.inst === instNew, JSON.stringify(c));
+check('…and the link still reads as up', await page.evaluate(() => dot.classList.contains('up') && ws && ws.readyState === 1));
+
 check('no page errors', errors.length === 0, errors.join(' | '));
 
 await browser.close();

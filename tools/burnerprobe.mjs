@@ -69,7 +69,7 @@ await page.waitForTimeout(2000);
 
 const tabs = () => page.evaluate(() => [...document.querySelectorAll('#sessionbar .stab')].map(t => t.title));
 const before = await tabs();
-if (!before.length) { console.log('SKIP: no tabs on this harness to drag'); await browser.close(); process.exit(0); }
+if (!before.length) { console.log('SKIP: no tabs on this harness to drag'); await browser.close(); process.exit(77); }   // 77 = checkall's SKIP
 
 // NEVER let a real burner frame reach the server: capture every frame instead.
 await page.evaluate(() => {

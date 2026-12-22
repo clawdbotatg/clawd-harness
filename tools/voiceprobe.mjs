@@ -86,6 +86,7 @@ await page.addInitScript(() => {
 // -- fake controller + fake OpenAI -------------------------------------------
 const json = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 const toolCalls = [];   // every POST /pm/api/tool body
+let tapsIn; const tapped = new Promise(r => { tapsIn = r; });
 let tokenMints = 0;     // every POST /pm/api/voice/token
 
 await page.route('**/pm/**', async route => {
@@ -98,10 +99,11 @@ await page.route('**/pm/**', async route => {
   if (p === '/api/threads') return json(route, { threads: [{ id: 't1', title: 'alpha', archived: false, count: 0, msgs: 0, current: true }], current: 't1', archived_count: 0 });
   if (p === '/api/thread/messages') return json(route, { messages: [] });
   if (p === '/api/voice/token') {
-    // Slow mint on purpose: it opens the connecting window in which the 08-16
-    // chaos lived — extra taps during it must NOT mint extra sessions.
+    // The mint waits for the third tap: that is the connecting window in which the
+    // 08-16 chaos lived — extra taps during it must NOT mint extra sessions. (A fixed
+    // 400 ms lost the race on a loaded machine: a late tap is a real hang-up.)
     tokenMints++;
-    await new Promise(r => setTimeout(r, 400));
+    await tapped;
     return json(route, {
       value: 'ek_test_secret', expires_at: 9999999999,
       exec: { whats_waiting: { kind: 'verb', name: 'sweep' },
@@ -139,6 +141,7 @@ try {
   await page.waitForTimeout(80);      // land the next taps INSIDE the connecting window
   await talk.click();
   await talk.click();
+  tapsIn();
   await page.waitForFunction(() =>
     document.querySelector('#voicehud .vstate')?.textContent === 'LIVE', null, { timeout: 5000 });
   check('triple-tap → HUD reaches LIVE', true);

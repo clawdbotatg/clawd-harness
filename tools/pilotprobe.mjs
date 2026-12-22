@@ -29,8 +29,9 @@ function findChromium() {
   return null;
 }
 
-const token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim();
-const url = `http://127.0.0.1:8787/?t=${token}#/p/self`;
+let token = '';
+try { token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim(); } catch {}
+const url = `http://127.0.0.1:${process.env.HARNESS_PORT || '8787'}/?t=${token}#/p/self`;
 const browser = await chromium.launch({ executablePath: findChromium() });
 const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
 await page.goto(url, { waitUntil: 'domcontentloaded' });

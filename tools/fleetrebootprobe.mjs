@@ -43,6 +43,24 @@ await page.evaluate((f)=>{ handleMachineJson('clawd-atg', f); handleMachineJson(
 await page.waitForTimeout(1800);
 check('no reload without a restart of the viewed box', loads === 1, 'loads=' + loads);
 check('overlay stays down', await page.evaluate(()=>document.getElementById('rebootovl').hidden));
+// the pending banner belongs to one box: it must not follow you to another (12-21)
+const bar = () => page.evaluate(()=>({hidden:rebootbar.hidden, disabled:rebootNow.disabled, text:rebootNow.textContent}));
+const pend = (id, on=true) => page.evaluate(([id,on])=>handleMachineJson(id,{type:'restart',pending:on,state:on?'pending':'cancelled',busy:1,reason:'code changed'}), [id,on]);
+await pend('clawd-atg');
+check('a pending restart shows the banner', !(await bar()).hidden);
+await page.evaluate(()=>attachMachine('clawd-sat'));
+check('switching to another box hides it', (await bar()).hidden);
+await pend('clawd-atg');
+check('a repeat from the box you left does not raise it', (await bar()).hidden);
+await page.evaluate(()=>attachMachine('clawd-atg'));
+check('switching back shows it again', !(await bar()).hidden);
+await page.evaluate(()=>{ window.__to=[]; const real=hsendTo; window.hsendTo=(id,f)=>{window.__to.push([id,f.type]);return true;}; rebootNow.onclick(); window.hsendTo=real; });
+check('restart now goes to the box the banner names', JSON.stringify(await page.evaluate(()=>window.__to)) === '[["clawd-atg","restart"]]');
+check('…and the button says so', (await bar()).disabled);
+await pend('clawd-atg', false); await pend('clawd-atg');
+let b = await bar();
+check('a later restart gets a live button', !b.hidden && !b.disabled && b.text === 'restart now', JSON.stringify(b));
+await pend('clawd-atg', false);
 // the viewed box restarts: go → overlay; it answers with a new boot id → reload
 await page.evaluate(()=>handleMachineJson('clawd-atg',{type:'restart',state:'go'}));
 check('go shows the overlay', await page.evaluate(()=>!document.getElementById('rebootovl').hidden));

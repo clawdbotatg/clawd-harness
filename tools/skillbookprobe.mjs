@@ -5,8 +5,8 @@
 // harness proxy in direct); a tap ATTACHES the skill — its SKILL.md body is
 // uploaded like a dropped .md file and a 📚 chip sits above the composer,
 // nothing is sent — and Enter sends your text plus one instruction line per
-// skill pointing at the uploaded path; ✕ on the row (behind a confirm) removes
-// it from the library everywhere (skillsRm). This guards that chain with real
+// skill pointing at the uploaded path. The rows have no ✕: a library skill is
+// removed with `skillput rm` or by asking a session. This guards that chain with real
 // touch gestures and real keystrokes.
 //
 // Safe: lands on the sessions rung (#/p/self) — subscribes to nothing, claims
@@ -30,8 +30,9 @@ function findChromium() {
   return null;
 }
 
-const token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim();
-const url = `http://127.0.0.1:8787/?t=${token}#/p/self`;
+let token = '';
+try { token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim(); } catch {}
+const url = `http://127.0.0.1:${process.env.HARNESS_PORT || '8787'}/?t=${token}#/p/self`;
 const browser = await chromium.launch({ executablePath: findChromium() });
 const page = await browser.newPage({ viewport: { width: 500, height: 850 }, hasTouch: true });
 let acceptDialogs = true;

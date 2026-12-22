@@ -26,8 +26,9 @@ function findChromium() {
   return null;
 }
 
-const token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim();
-const url = `http://127.0.0.1:8787/?t=${token}#/p/self`;
+let token = '';
+try { token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim(); } catch {}
+const url = `http://127.0.0.1:${process.env.HARNESS_PORT || '8787'}/?t=${token}#/p/self`;
 const browser = await chromium.launch({ executablePath: findChromium() });
 const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
 await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -43,6 +44,8 @@ const r1 = await page.evaluate(() => {
               title: 'Alpha closed', desc: 'first row', prompt_count: 4, closed_at: now - 60, reason: 'closed', resumable: true };
   const B = { cid: 'bbbb-probe', engine: 'codex', pid: 'self', project: 'clawd-harness', session_id: 's-b',
               title: 'Beta closed', desc: 'second row', prompt_count: 1, closed_at: now - 3600, reason: 'closed', resumable: true };
+  // a real `closed` frame landing before the click put a real row under ↩ (reopenSent:false)
+  window.__receive = handleJson; handleJson = () => {};
   onClosedFrame(null, [B, A]);                         // server order irrelevant: the modal sorts
   showClosedLog();
   out.modalUp = !document.getElementById('closedlog').hidden;
@@ -80,7 +83,7 @@ const r2 = await page.evaluate(() => {
   // stand down: no focus is coming (the wire was stubbed)
   pendingNewFocus = false; clearNewFocusWatch(); hideDeadVeil();
   onClosedFrame(null, []);
-  hsend = window.__realHsend;
+  hsend = window.__realHsend; handleJson = window.__receive;
   return out;
 });
 const r = Object.assign({}, r1, r2);

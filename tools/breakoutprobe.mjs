@@ -30,8 +30,9 @@ function findChromium() {
 
 const CID = '00000000-probe-breakout-eject';
 const EJECT_TTL = 6000;   // EJECT_TTL_MS in index.html
-const token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim();
-const url = `http://127.0.0.1:8787/?t=${token}#/p/self`;
+let token = '';
+try { token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim(); } catch {}
+const url = `http://127.0.0.1:${process.env.HARNESS_PORT || '8787'}/?t=${token}#/p/self`;
 const browser = await chromium.launch({ executablePath: findChromium() });
 const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
 // stub the wire in EVERY page of this context (the popup included) before the app boots
@@ -92,7 +93,7 @@ if (popup) {
   await popup.waitForFunction(() => typeof focusSession === 'function' && window.__stubbed).catch(() => {});
   await popup.waitForTimeout(800);
   const asked = await page.evaluate(() => window.__opened);
-  const u = new URL(asked[0].u, 'http://127.0.0.1:8787/');
+  const u = new URL(asked[0].u, `http://127.0.0.1:${process.env.HARNESS_PORT || '8787'}/`);
   r2.asked = asked[0].u;
   r2.flag = u.searchParams.get('breakout') === '1' && new URL(popup.url()).searchParams.get('breakout') === '1';
   r2.hashOk = u.hash === `#/p/self/s/${CID}/tty`;
@@ -149,9 +150,18 @@ if (popup) {
   r2.noDuplicate = second[0] === false;
   r2.refocusNotHere = second[1] === true;
   r2.popupKept = !popup.isClosed() && new URL(popup.url()).hash === `#/p/self/s/${CID}/tty`;
-  // close the window → the beats stop → the tab comes back on its own
+  // a covered popup's beats come late: a lapsed beat asks the popup first, it must not flash the tab back
+  r2.lateBeatKept = await page.evaluate(async (CID) => {
+    const real = window.ejectChanged; let back = 0;
+    window.ejectChanged = (c, hidden) => { if (c === CID && !hidden) back++; };
+    ejected.set(CID, Date.now() - 1); ejectSweep();
+    await new Promise(r => setTimeout(r, 400));
+    window.ejectChanged = real;
+    return back === 0 && isEjected(CID);
+  }, CID);
+  // close the window → the beats stop, nobody answers the ask → the tab comes back on its own
   await popup.close();
-  await page.waitForTimeout(EJECT_TTL + 1500);
+  await page.waitForTimeout(EJECT_TTL + 4000);
   Object.assign(r2, await page.evaluate((CID) => ({
     backHere: !isEjected(CID),
     backOnStrip: Array.from(document.querySelectorAll('#sessionbar .stab')).some(t => t.textContent.includes('eject-me')),
@@ -169,7 +179,7 @@ const r3 = await page.evaluate((CID) => {
 const ok = r1.hiddenOnRung && r1.inTty && r1.shownInTty && r1.headerUp && r1.notBreakout && r1.reachable
   && r2.opened && r2.flag && r2.hashOk && r2.named && r2.noToken && r2.cls && r2.headerGone && r2.barGone && r2.ironGone && r2.needsGone
   && r2.inTty && r2.ejectGone && r2.closeUp && r2.descOnTop && r2.descOffFooter && r2.paneAtTop && r2.footerUp && r2.titled && r2.nothingSent
-  && r2.hiddenHere && r2.offStrip && r2.offRung && r2.hopped && r2.noDuplicate && r2.refocusNotHere && r2.popupKept && r2.backHere && r2.backOnStrip
+  && r2.hiddenHere && r2.offStrip && r2.offRung && r2.hopped && r2.noDuplicate && r2.refocusNotHere && r2.popupKept && r2.lateBeatKept && r2.backHere && r2.backOnStrip
   && r3.nothingSent;
 console.log(ok ? 'PASS — ⏏ pops a breakout window (pane + composer only), the tab hides here while it lives, refocus reuses it, closing it brings the tab back'
               : 'FAIL');

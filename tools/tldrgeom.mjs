@@ -14,7 +14,7 @@ const [pid, cid] = process.argv.slice(2);
 const token = readFileSync(join(dirname(dirname(fileURLToPath(import.meta.url))), '.clawd-harness.token'),'utf8').trim();
 const browser = await chromium.launch({ executablePath: findChromium() });
 const page = await browser.newPage({ viewport:{width:1100,height:800}, deviceScaleFactor:2 }); await page.addInitScript(()=>{ try{localStorage.setItem('cc_tldr','1');}catch{} });
-await page.goto(`http://127.0.0.1:8787/?t=${token}#/p/${pid}/s/${cid}/tty`, {waitUntil:'domcontentloaded'});
+await page.goto(`http://127.0.0.1:${process.env.HARNESS_PORT || '8787'}/?t=${token}#/p/${pid}/s/${cid}/tty`, {waitUntil:'domcontentloaded'});
 await page.waitForTimeout(4000);
 const out = await page.evaluate(()=>{
   const b=term.buffer.active; const lines=[];

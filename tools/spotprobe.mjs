@@ -31,8 +31,9 @@ function findChromium() {
   return null;
 }
 
-const token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim();
-const url = `http://127.0.0.1:8787/?t=${token}#/`;
+let token = '';
+try { token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim(); } catch {}
+const url = `http://127.0.0.1:${process.env.HARNESS_PORT || '8787'}/?t=${token}#/`;
 const browser = await chromium.launch({ executablePath: findChromium() });
 // The page under test is THIS checkout's index.html (direct mode serves it
 // untouched), not whatever the running server has on disk.

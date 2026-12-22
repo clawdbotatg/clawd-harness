@@ -35,7 +35,7 @@
           --codex:#4fb477;
           /* magenta = background work (was cyan — read too close to idle green): the turn ended but claude still has
              background shells/agents running (status "background") */
-          --bgwork:#e26bd5; --bgwork-dim:#6a2f64; }
+          --bgwork:#e26bd5; }
   * { box-sizing:border-box; }
   ::selection { background:var(--accent); color:#000; }
   html,body { margin:0; height:100%; background:var(--bg); color:var(--ink);
@@ -362,7 +362,6 @@
                 color:var(--ink); font-size:14px; line-height:1.4; white-space:pre-wrap;
                 overflow-wrap:anywhere; user-select:text; -webkit-user-select:text; }
   #originFull[hidden] { display:none; }
-  html.breakout #origin { flex-basis:38px; }
   /* phone: the ✕/📌/pill row eats the width, so the text gets its own line
      under them (Austin, 10-10). Width-only so tab switches never resize. */
   @media (max-width: 640px) {
@@ -540,8 +539,6 @@
   .msg.tool_result .result-body { padding:0 11px 9px; white-space:pre-wrap; word-break:break-word;
                                   max-height:280px; overflow:auto; border-top:1px solid var(--edge); margin-top:2px; }
   .msg.result    { background:#070707; color:var(--dim); font-size:12px; }
-  .msg.cmd  { background:#0c0a05; color:var(--accent);
-              font-family:var(--mono); font-size:12px; }
   .msg.sys  { background:#070707; color:var(--dim); font-size:12px; font-style:italic; }
   /* rendered markdown inside bubbles */
   .md { white-space:normal; }
@@ -1758,7 +1755,7 @@
     <section class="col hidden" id="pinsview">
       <!-- title + 🔎 filter live OUTSIDE #pinboard: the board repaints with
            innerHTML='' on every sessions frame, and the filter is a live
-           <input> that must survive that (same rule as the tab-strip 🔎). -->
+           <input> that must survive that. -->
       <div id="pinhead">
         <span class="menutitle" id="pintitle">📌 pin board</span>
         <span class="tfilter" id="pinfilter" hidden>
@@ -1903,7 +1900,11 @@ const EJECT_TTL_MS = 6000, EJECT_BEAT_MS = 1500, EJECT_GONE_MS = 4000, EJECT_OPE
 const ejected = new Map();                    // cid → expiry (Date.now() ms); present = hidden here
 const ejectBC = (() => { try { return new BroadcastChannel('cc_breakout'); } catch { return null; } })();
 function isEjected(cid) { return !BREAKOUT && !!cid && ejected.has(cid); }
+// A covered popup's timers slow to about one a minute, so a missed beat isn't
+// "closed": at expiry ask once (it answers `who` at once), and only silence is.
+const ejectAsked = new Set();                 // cids asked at expiry, not heard from since
 function ejectSeen(cid, ms) {                 // a beat (or our own ⏏ click): hide for `ms` more
+  ejectAsked.delete(cid);
   const fresh = !ejected.has(cid);
   ejected.set(cid, Math.max(ejected.get(cid) || 0, Date.now() + ms));
   if (fresh) ejectChanged(cid, true);
@@ -1913,7 +1914,10 @@ function ejectGone(cid) {                     // the popup is unloading: expire 
 }
 function ejectSweep() {
   const now = Date.now();
-  for (const [cid, until] of ejected) if (until <= now) { ejected.delete(cid); ejectChanged(cid, false); }
+  for (const [cid, until] of ejected) if (until <= now) {
+    if (!ejectAsked.has(cid)) { ejectAsked.add(cid); ejected.set(cid, now + 1500); ejectBC.postMessage({ who: true }); continue; }
+    ejectAsked.delete(cid); ejected.delete(cid); ejectChanged(cid, false);
+  }
 }
 function ejectChanged(cid, hidden) {
   try {
@@ -2758,6 +2762,7 @@ function applyMachineActivation(id, on) {
   } else {
     delete e2eChans[id];
     delete perMachine[id];
+    delete restartPending[id];
     if (cloneDefaultMachine() === id) setCloneDefaultMachine(null);
     // Switching off the box you're currently inside: its session is gone from
     // every list, so climb out rather than leave the tty pointed at a machine
@@ -2765,6 +2770,7 @@ function applyMachineActivation(id, on) {
     if (currentMachine === id) {
       currentMachine = null; currentCid = null; currentProjectKey = null; currentPid = null;
       term.reset();
+      syncRebootBar();
       setView('projects');
     }
   }
@@ -2800,6 +2806,7 @@ let pendingNewFocus = false;    // a `new` we issued — its focus should switch
                                 // (the value 'tty' also forces the terminal view:
                                 //  the sign-in ceremony is a TUI flow)
 let pendingSendText = null;     // text typed on the sessions list — delivered once the new session boots
+let spawnCid = null;            // the cid our last spawn's focus named (null while it is still pending)
 let flushRetryTimer = null;     // flushPendingSend re-check while the focus hasn't named a cid yet
 let lastWrittenHash = '';       // the hash we last wrote, so hashchange ignores our own writes
 
@@ -2887,9 +2894,9 @@ function renderNeedsBar() {
   if (!bar) return;
   // Hide only the session you're actively READING (tty); on a list/roster
   // view, surface every blocked session including this one.
-  const inSession = currentView() === 'tty';
+  const inSession = currentView() === 'tty', wasHidden = bar.hidden;
   const items = needsYouSessions().filter(x => !(inSession && x.cid === currentCid));
-  if (!items.length) { bar.hidden = true; bar.textContent = ''; return; }
+  if (!items.length) { bar.hidden = true; bar.textContent = ''; if (!wasHidden) refitTTY(); return; }
   // Reconcile by machine+cid — never wipe (landmine 4): this runs on every
   // sessions frame from any machine, and these chips are tap targets.
   let lbl = bar.querySelector('.nb-lbl');
@@ -2916,6 +2923,7 @@ function renderNeedsBar() {
   });
   have.forEach(n => n.remove());
   bar.hidden = false;
+  if (wasHidden) refitTTY();                                 // the bar takes its height from the terminal
 }
 
 // Token handling: the relay still accepts ?t=<token> in the URL (so a shared
@@ -3155,8 +3163,11 @@ function probeLiveness(cb, timeoutMs = 1500) {
 // says OPEN. Tear it down and dial fresh; onopen/fleetResync re-subscribe and
 // flushOutbound() redelivers anything queued against the corpse.
 function teardownAndReconnect() {
-  if (ws && ws.readyState <= 1) { try { ws.close(); } catch {} }
+  const dead = ws;
   ws = null;                 // force connect() past its "already have a socket" guard
+  if (dead && dead.readyState <= 1) { try { dead.close(); } catch {} }
+  dot.classList.remove('up'); dropChannels();   // here, not in its onclose: a dead socket reports close late, or never
+  meta.textContent = 'reconnecting…';
   scheduleReconnect(0);
   armResumeReload();         // …and reload if that reconnect never goes live
 }
@@ -3224,6 +3235,21 @@ function armReplayWatchdog() {
   }, 3500);
 }
 
+// Open sessions die with the connection and re-attach via SILENT resume — but
+// a channel mid-handshake is preserved: on iOS the Face ID sheet itself drops
+// the socket, and deleting the in-flight handshake here is what turned every
+// prompt into two (the paid assertion came back to a dead channel, so a fresh
+// handshake re-prompted). Its unanswered ctl frame is re-sent once the next
+// socket auths (setRelayAuthed) and the worker completes the SAME handshake.
+// A handshake stuck >90s is dead weight — let it be torn down and replaced.
+function dropChannels() {
+  for (const k of Object.keys(e2eChans)) {
+    const c = e2eChans[k];
+    if (c && c.status === 'handshaking' && Date.now() - (c.started || 0) < 90000) { e2eLog(k, '#' + c.inst, 'socket died — mid-handshake channel preserved'); continue; }
+    if (c) e2eLog(k, '#' + c.inst, 'socket died — channel dropped (was ' + c.status + ')');
+    delete e2eChans[k];
+  }
+}
 function connect() {
   if (ws && ws.readyState !== WebSocket.CLOSED) return;   // already connecting/open/closing — don't stack a second socket
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -3236,9 +3262,11 @@ function connect() {
   // Fleet mode dials the RELAY as a mobile client; direct mode dials the harness.
   ws = new WebSocket(`${proto}://${location.host}/ws?${FLEET ? 'role=mobile' : 't=' + encodeURIComponent(token)}`);
   ws.binaryType = 'arraybuffer';
+  const sock = ws;
   let opened = false;
 
   ws.onopen = () => {
+    if (ws !== sock) return;
     opened = true; authFails = 0;   // a successful open proves the token is good
     lastRx = Date.now();            // the open handshake itself is proof of life
     clearResumeReload();            // live again → no need for the resume backstop reload
@@ -3268,20 +3296,9 @@ function connect() {
     // a provably-authed link. See setRelayAuthed()/fleetResync().
   };
   ws.onclose = () => {
+    if (ws !== sock) return;         // torn down and replaced: this close is about the old socket, not the live one
     dot.classList.remove('up');
-    // Open sessions die with the connection and re-attach via SILENT resume — but
-    // a channel mid-handshake is preserved: on iOS the Face ID sheet itself drops
-    // the socket, and deleting the in-flight handshake here is what turned every
-    // prompt into two (the paid assertion came back to a dead channel, so a fresh
-    // handshake re-prompted). Its unanswered ctl frame is re-sent once the next
-    // socket auths (setRelayAuthed) and the worker completes the SAME handshake.
-    // A handshake stuck >90s is dead weight — let it be torn down and replaced.
-    for (const k of Object.keys(e2eChans)) {
-      const c = e2eChans[k];
-      if (c && c.status === 'handshaking' && Date.now() - (c.started || 0) < 90000) { e2eLog(k, '#' + c.inst, 'socket died — mid-handshake channel preserved'); continue; }
-      if (c) e2eLog(k, '#' + c.inst, 'socket died — channel dropped (was ' + c.status + ')');
-      delete e2eChans[k];
-    }
+    dropChannels();
     // A close *before* we ever opened usually means auth: the browser hides the 403
     // behind code 1006, so we infer a bad/expired token from repeated pre-open
     // closes and surface the paste-a-new-token screen (also how a weekly rotation
@@ -3306,6 +3323,7 @@ function connect() {
     scheduleReconnect(800);
   };
   ws.onmessage = (e) => {
+    if (ws !== sock) return;
     lastRx = Date.now();
     if (typeof e.data === 'string') { FLEET ? handleRelay(JSON.parse(e.data)) : handleJson(JSON.parse(e.data)); }
     else if (FLEET) { handleBinary(e.data); }
@@ -4052,6 +4070,7 @@ function handleMachineJson(machine, m) {
     if (m.boot) {
       const was = machineBoot[machine];
       machineBoot[machine] = m.boot;
+      delete restartPending[machine]; syncRebootBar();   // a fresh link: a restart still pending is re-sent right behind this
       if (was && was !== m.boot && machine === currentMachine) { beginUpdate('Updating…', 1200); return; }
     }
     const pm = perMachine[machine] || (perMachine[machine] = {});
@@ -4135,6 +4154,10 @@ function handleMachineJson(machine, m) {
     scheduleRelist(machine);
   }
   if (m.type === 'searchResult') { onSpotSearchResult(machine, m); return; }   // 🔎 any machine's hits
+  if (m.type === 'restart') {            // kept per machine, or the bar outlives a switch to another box
+    if (m.pending) restartPending[machine] = m; else delete restartPending[machine];
+    if (m.state !== 'go') { syncRebootBar(); return; }
+  }
   if (machine !== currentMachine) return;   // all other frames act only on the viewed machine
   handleJson(m);
 }
@@ -4246,8 +4269,18 @@ const rebootbar = document.getElementById('rebootbar');
 const rebootmsg = document.getElementById('rebootmsg');
 const rebootovl = document.getElementById('rebootovl');
 const rebootNow = document.getElementById('rebootNow');
-function renderReboot(m) {
+// Fleet: the banner is about ONE machine. Each box's pending state is kept here,
+// the bar shows the viewed machine's, and its buttons go to the box it names.
+const restartPending = {};      // machineId -> its last pending `restart` frame
+let rebootMid = null;           // the machine the bar is showing (null = direct mode)
+function syncRebootBar() {
+  if (FLEET) renderReboot(restartPending[currentMachine] || { pending: false }, currentMachine);
+}
+function rebootSend(f) { return rebootMid ? hsendTo(rebootMid, f) : hsend(f); }
+function renderReboot(m, mid = null) {
   const wasHidden = rebootbar.hidden;
+  if (!m.pending || wasHidden || mid !== rebootMid) { rebootNow.disabled = false; rebootNow.textContent = 'restart now'; }
+  rebootMid = mid;
   if (!m.pending) { rebootbar.hidden = true; if (!wasHidden) refitTTY(); return; }
   const n = m.busy || 0;
   // The banner names what it is waiting ON, not just how many: "2 sessions"
@@ -4298,15 +4331,15 @@ function beginUpdate(label, delay) {
   scheduleReload(delay);
 }
 document.getElementById('rebootCancel').onclick = () => {
-  hsend({ type: 'restartCancel' });
+  rebootSend({ type: 'restartCancel' });
 };
 rebootNow.onclick = () => {
   // No confirm dialog: the button's own label and title already say what it
   // cuts, and the banner is showing the list. Burying the escape hatch behind
   // a second tap is how it stops getting used at the moment it's needed.
+  if (!rebootSend({ type: 'restart', reason: 'restart now (manual)', force: true })) return;
   rebootNow.disabled = true;
   rebootNow.textContent = 'restarting…';
-  hsend({ type: 'restart', reason: 'restart now (manual)', force: true });
 };
 
 function handleJson(m) {
@@ -4393,7 +4426,7 @@ function handleJson(m) {
     // check guards a stray focus from clobbering a session we're already viewing.)
     if (pendingNewFocus) {
       const wantTty = pendingNewFocus === 'tty';
-      pendingNewFocus = false;
+      pendingNewFocus = false; spawnCid = m.cid;
       clearNewFocusWatch(); hideDeadVeil();   // the spawn came back — drop the "starting…" island
       openSession(m.cid);                 // subscribe + drop to the terminal
       if (wantTty) setView('tty');        // sign-in ceremony: the login TUI needs the terminal
@@ -4405,8 +4438,8 @@ function handleJson(m) {
         // already synced the box to the new cid, so saveDraft keys it right.
         const carried = takePending();
         if (carried) {
-          box.value = carried; autosizeBox(); saveDraft();
-          try { box.setSelectionRange(carried.length, carried.length); } catch {}
+          box.value = carried + (box.value ? '\n' + box.value : ''); autosizeBox(); saveDraft();   // + words typed while it spawned (syncComposer)
+          try { box.setSelectionRange(box.value.length, box.value.length); } catch {}
         }
       }
     } else {
@@ -4415,6 +4448,7 @@ function handleJson(m) {
     }
   } else if (m.type === 'hello') {
     streamCid = m.cid;
+    if (!currentCid && pendingNewFocus) return;   // a late hello from the session we're leaving: adopting it would send the next Enter there
     if (currentCid && m.cid !== currentCid) {
       // The server bound this link to a session we're not viewing (a stale or
       // crossed subscribe) — re-assert ours instead of following the wrong stream.
@@ -4429,13 +4463,15 @@ function handleJson(m) {
     // a pre-auth queued subscribe flushed + fleetResync's own), and a second
     // replay painted over an already-painted screen is the "came back to an
     // overstruck/garbled TTY" bug. Resetting on each hello makes every replay
-    // land on a blank screen no matter how many subscribes raced.
-    term.reset();
+    // land on a blank screen no matter how many subscribes raced. A soft
+    // resubscribe resets later, in softFlush: here it only drops what it buffered.
+    if (softSwap && softSwap.cid === m.cid) { clearTimeout(softSwap.timer); softSwap.chunks = []; }
+    else term.reset();
     currentCid = m.cid;
     if (m.pid) currentPid = m.pid;
     updateBreadcrumb(m.title || '');
     highlightCard(m.cid);
-    setBusy(m.busy, null);
+    setBusy(m.busy);
     const wasOwner = ttyOwned;
     ttyOwned = (m.cols === term.cols && m.rows === term.rows);   // hello carries the PTY's current size
     // We OWNED the size and a hello we didn't ask for says the PTY is now
@@ -4532,7 +4568,7 @@ function handleJson(m) {
   }
 }
 
-// -- machines (the fleet's top rung) ----------------------------------------
+// -- machines (the fleet's 🖥️ roster page) ----------------------------------------
 const machinesEl = document.getElementById('machinelist');
 const machinesBtn = document.getElementById('machinesBtn');
 
@@ -4540,7 +4576,7 @@ const machinesBtn = document.getElementById('machinesBtn');
 // iOS only allows this for an INSTALLED PWA (Add to Home Screen) and only from a
 // user gesture, so opting IN has to ride a click. The subscription is registered
 // with the relay over the authed WS as a RAW frame (not toMachine); the relay
-// fans it to the workers, which send the bodyless tickle. sw.js shows the banner.
+// fans it to the workers, which send title + text. sw.js shows the banner.
 // Direct mode has no push sender, so this is fleet-only.
 //
 // The on/off switch is the first row of the ⚙️ settings page (renderSettings),
@@ -4771,7 +4807,7 @@ function renderMachines(list) {
   const liveNow = new Set(liveMachines().map(m => m.id));
   const gained = [...liveNow].filter(id => !lastLiveIds.has(id));
   lastLiveIds = liveNow;
-  if (gained.length) fleetBootstrap(new Set(gained));
+  if (gained.length && resyncedThisSocket) fleetBootstrap(new Set(gained));   // before that, fleetResync lists everyone
   mergeProjects();
   renderProjectRung();
   refreshBreadcrumb();
@@ -5187,7 +5223,7 @@ function renderIronRow(view) {
   }
   const st = ironStats(iron);
   const fp = [iron.id, iron.title, iron.desc || '',
-              st.members.map(r => r.id + ':' + r.name + ':' + (r.sessionCount || 0)).join(',')].join('\x1f');
+              st.members.map(r => r.id + ':' + shortEmoji(r.emoji) + r.name + ':' + (r.sessionCount || 0)).join(',')].join('\x1f');
   if (el.dataset.fp !== fp) {
     el.dataset.fp = fp;
     el.innerHTML = '';
@@ -5333,9 +5369,12 @@ function paintTabMore() {
   // twice: showing the counter widens the box and can cover one more tab
   for (let i = 0; i < 2; i++) {
     const h = tabMoreHidden(), n = h.left.length + h.right.length;
-    more.hidden = !n;
-    more.textContent = n ? `…${n} more` : '';
-    more.title = n ? `${h.total} sessions — ${h.left.length ? h.left.length + ' off the left, ' : ''}${h.right.length} off the right` : '';
+    const txt = n ? `…${n} more` : '';
+    const same = more.hidden === !n && more.textContent === txt;
+    putProp(more, 'hidden', !n);                             // this runs on scroll: write only what moved
+    putProp(more, 'textContent', txt);
+    putProp(more, 'title', n ? `${h.total} sessions — ${h.left.length ? h.left.length + ' off the left, ' : ''}${h.right.length} off the right` : '');
+    if (same) break;
   }
 }
 // Tap: bring the next hidden tabs into view (the far end wraps back to the start).
@@ -5581,7 +5620,7 @@ function projectRows() {
         sessionCount: def ? def.sessionCount : 0, busyCount: def ? def.busyCount : 0,
         waitingCount: def ? def.waitingCount : 0, status: def ? def.status : '', error: '',
         lastTouched: g.lastTouched || 0,
-        machineCount: g.machines.length, online: g.machines.some(m => m.online),
+        machineCount: new Set(g.machines.map(m => m.machineId)).size, online: g.machines.some(m => m.online),
         machineName: def ? def.machineId : '',
         machinePid: def ? def.pid : null,
         machineIds: g.machines.map(m => m.machineId) };
@@ -5601,8 +5640,10 @@ function selectedProjectId() { return FLEET ? currentProjectKey : currentPid; }
 // so concurrent handshakes would fight over it — silent resumes are fast, fresh
 // passkeys go one machine at a time.
 let bootstrapping = false;
+let bootAgain = null;           // asked for while one was running: a Set of ids, or 'all'
 async function fleetBootstrap(only) {
-  if (!FLEET || bootstrapping) return;
+  if (!FLEET) return;
+  if (bootstrapping) { bootAgain = (only && bootAgain !== 'all') ? new Set([...(bootAgain || []), ...only]) : 'all'; return; }
   bootstrapping = true;
   try {
     // Switched-off machines are skipped outright — no channel, no passkey. This
@@ -5631,6 +5672,7 @@ async function fleetBootstrap(only) {
       if (!e2eLoadResume(m.id)) { try { await Promise.race([go, e2eTimeout(20000)]); } catch {} }
     }
   } finally { bootstrapping = false; }
+  if (bootAgain) { const next = bootAgain; bootAgain = null; fleetBootstrap(next === 'all' ? undefined : next); }
 }
 
 // Point the deep-rung state (currentMachine + its cached lists) at a machine. A
@@ -5644,6 +5686,7 @@ function attachMachine(machineId) {
     // session we viewed here earlier — a stale non-null value keeps its stream
     // gated until the next hello re-binds; null would let it paint.)
     term.reset(); clearPending();
+    syncRebootBar();
   }
   e2eEnsure(machineId, { reason: 'attach' }).then(() => e2eSendFrame(machineId, { type: 'list' })).catch(() => {});
   const pm = perMachine[machineId] || (perMachine[machineId] = {});
@@ -5658,7 +5701,7 @@ function resolveProject(key) {
   const g = unifiedProjects.get(key);
   // A machine filter on the projects rung is an explicit "this box" — open the
   // project's copy there when it has one online, else fall back to the default.
-  const filtered = (projMachine && g) ? g.machines.find(m => m.machineId === projMachine && m.online) : null;
+  const filtered = (projMachine && g) ? spawnRows(g).find(m => m.machineId === projMachine && m.online) : null;
   const entry = filtered || pickMachineEntry(g);
   if (!entry) { setView('projects'); return; }
   currentProjectKey = key;
@@ -5685,21 +5728,21 @@ function ensureTargetMachine() {
   // An explicit clone default (set in ⚙️ settings) wins outright —
   // that's the whole point of pinning one: deterministic host for new repos.
   const pref = cloneDefaultMachine();
-  if (pref && isMachineOnline(pref) && isMachineActive(pref)) { currentMachine = pref; e2eEnsure(pref, { reason: 'target' }).catch(() => {}); return true; }
+  if (pref && isMachineOnline(pref) && isMachineActive(pref)) { currentMachine = pref; syncRebootBar(); e2eEnsure(pref, { reason: 'target' }).catch(() => {}); return true; }
   if (currentMachine && isMachineOnline(currentMachine) && isMachineActive(currentMachine)) return true;
   const on = liveMachines()[0];
   if (!on) { meta.textContent = 'no online machine to host a new project'; return false; }
-  currentMachine = on.id;
+  currentMachine = on.id; syncRebootBar();
   e2eEnsure(on.id, { reason: 'target' }).catch(() => {});
   return true;
 }
 function createProject(name) {
-  if (!name.trim() || !ensureTargetMachine()) return;
-  hsend({ type: 'createProject', name: name.trim() });
+  if (!name.trim() || !ensureTargetMachine()) return false;
+  return hsend({ type: 'createProject', name: name.trim() });
 }
 function addProjectFromUrl(url) {
-  if (!url.trim() || !ensureTargetMachine()) return;
-  hsend({ type: 'addProject', repoUrl: url.trim() });
+  if (!url.trim() || !ensureTargetMachine()) return false;
+  return hsend({ type: 'addProject', repoUrl: url.trim() });
 }
 // Like hsend(), but for an EXPLICIT machine — without disturbing currentMachine /
 // the deep-rung view. Used by the per-machine add-project form so you can clone or
@@ -5717,15 +5760,17 @@ function hsendTo(machineId, frame) {
 }
 function createProjectOnMachine(machineId, name) {
   name = (name || '').trim();
-  if (!name || !isMachineOnline(machineId)) return;
-  hsendTo(machineId, { type: 'createProject', name });
+  if (!name || !isMachineOnline(machineId)) return false;
+  if (!hsendTo(machineId, { type: 'createProject', name })) return false;
   meta.textContent = `creating ${name} on ${machineId}…`;
+  return true;
 }
 function cloneProjectOnMachine(machineId, url) {
   url = (url || '').trim();
-  if (!url || !isMachineOnline(machineId)) return;
-  hsendTo(machineId, { type: 'addProject', repoUrl: url });
+  if (!url || !isMachineOnline(machineId)) return false;
+  if (!hsendTo(machineId, { type: 'addProject', repoUrl: url })) return false;
   meta.textContent = `cloning onto ${machineId}…`;
+  return true;
 }
 // Register a folder (an absolute or ~ path on the machine's disk) as a PRIVATE
 // local project — the harness never touches GitHub/git remotes for it. A path
@@ -5733,16 +5778,17 @@ function cloneProjectOnMachine(machineId, url) {
 // asks, then retries with create:true so the server mkdir -p's it.
 function addLocalProject(path, create) {
   path = (path || '').trim();
-  if (!path || !ensureTargetMachine()) return;
-  hsend(create ? { type: 'addLocalProject', path, create: true }
-               : { type: 'addLocalProject', path });
+  if (!path || !ensureTargetMachine()) return false;
+  return hsend(create ? { type: 'addLocalProject', path, create: true }
+                      : { type: 'addLocalProject', path });
 }
 function addLocalProjectOnMachine(machineId, path, create) {
   path = (path || '').trim();
-  if (!path || !isMachineOnline(machineId)) return;
-  hsendTo(machineId, create ? { type: 'addLocalProject', path, create: true }
-                            : { type: 'addLocalProject', path });
+  if (!path || !isMachineOnline(machineId)) return false;
+  if (!hsendTo(machineId, create ? { type: 'addLocalProject', path, create: true }
+                                 : { type: 'addLocalProject', path })) return false;
   meta.textContent = `adding local folder on ${machineId}…`;
+  return true;
 }
 // The server found no folder at the path you typed. Creating a directory on a
 // (possibly remote) box is a real act, so name exactly what and where and make
@@ -5762,14 +5808,17 @@ function confirmCreateLocal(machine, path) {
 // is born with the branch-and-PR rule. Async — status rides the projects frame.
 function addExternalProject(url) {
   url = (url || '').trim();
-  if (!url || !ensureTargetMachine()) return;
-  if (hsend({ type: 'addExternalProject', repoUrl: url })) meta.textContent = 'checking access + forking/cloning…';
+  if (!url || !ensureTargetMachine()) return false;
+  if (!hsend({ type: 'addExternalProject', repoUrl: url })) return false;
+  meta.textContent = 'checking access + forking/cloning…';
+  return true;
 }
 function addExternalProjectOnMachine(machineId, url) {
   url = (url || '').trim();
-  if (!url || !isMachineOnline(machineId)) return;
-  hsendTo(machineId, { type: 'addExternalProject', repoUrl: url });
+  if (!url || !isMachineOnline(machineId)) return false;
+  if (!hsendTo(machineId, { type: 'addExternalProject', repoUrl: url })) return false;
   meta.textContent = `forking/cloning on ${machineId}…`;
+  return true;
 }
 // Detach a LOCAL project (server refuses the verb for gh projects). The folder on
 // disk is never touched — this only forgets the registry entry + closes sessions.
@@ -5795,7 +5844,7 @@ function accountsInfoFor(mid) {
 }
 // route a control frame to the right harness
 function accountSend(mid, frame) {
-  if (FLEET && mid !== 'local') hsendTo(mid, frame); else hsend(frame);
+  return (FLEET && mid !== 'local') ? hsendTo(mid, frame) : hsend(frame);
 }
 // live sessions currently burning an account on a machine (badge on its card)
 function codexLiveCount(mid) {
@@ -5833,13 +5882,14 @@ function addAccount(mid, name) {
     return;
   }
   // mirrors newSession(): the focus reply switches us into the sign-in session
-  // (focus frames only act on the viewed machine, so attach the target first)
+  // (focus frames only act on the viewed machine, so attach the target too).
+  // Ask FIRST, like newSession(): with the socket down, leave the screen alone.
+  if (!accountSend(mid, { type: 'accountAdd', name })) { meta.textContent = 'not connected — try again in a moment'; return; }
   if (FLEET && mid !== 'local') attachMachine(mid);
   accountsModal.hidden = true;
   pendingNewFocus = 'tty';
   currentCid = null;
   term.reset(); clearPending();
-  accountSend(mid, { type: 'accountAdd', name });
   armNewFocusWatch(mid);           // same void risk as newSession()
 }
 
@@ -5916,12 +5966,6 @@ function windowRow(w) {
   return win;
 }
 
-// The second engine's plan, as a card in the same language as the claude ones.
-// Deliberately READ-ONLY: codex is single-login and sits outside the
-// subscription router (no pollable pool to route between), so there is no
-// "use this plan" / "next spawn" / remove — nothing here is a routing input.
-// It answers one question: how much codex have I got left? Absent (null) when
-// codex isn't signed in on that box, so the card simply doesn't appear.
 // A watched token (CLAUDE_WATCH_<NAME> on that box): a plan the harness shows
 // and never spends. READ-ONLY like the codex card: no "use", no sessions, not
 // a routing input. `note` is the roll-up's "which box read it" suffix.
@@ -5972,6 +6016,12 @@ function watchCard(wx, note) {
   return card;
 }
 
+// The second engine's plan, as a card in the same language as the claude ones.
+// Deliberately READ-ONLY: codex is single-login and sits outside the
+// subscription router (no pollable pool to route between), so there is no
+// "use this plan" / "next spawn" / remove — nothing here is a routing input.
+// It answers one question: how much codex have I got left? Absent (null) when
+// codex isn't signed in on that box, so the card simply doesn't appear.
 function renderCodexCard(container, cx, mid) {
   if (!cx) return;
   const card = document.createElement('div');
@@ -6081,7 +6131,7 @@ function renderAccountsPanel(container, info, mid) {
     pools.get(k).push(a);
   });
 
-  pools.forEach(members => {
+  pools.forEach((members, key) => {
     const live = members.filter(x => x.status === 'ready')
                         .sort((x, y) => (y.checkedAt || 0) - (x.checkedAt || 0));
     const a = live[0] || members[0];
@@ -6100,6 +6150,7 @@ function renderAccountsPanel(container, info, mid) {
     const walled = members.some(x => (x.walledUntil || 0) > Date.now() / 1000);
     const card = document.createElement('div');
     card.className = 'acct' + (routed ? ' active' : '') + ((nocap || walled) ? ' nocap' : '');
+    card.dataset.key = 'p:' + key;
 
     // headline: identity on the left, the big headroom number on the right
     const row = document.createElement('div'); row.className = 'arow2';
@@ -6282,20 +6333,20 @@ function renderAccountsPanel(container, info, mid) {
 function renderPlanSummary(body, machines) {
   const plans = new Map();                       // orgUuid (or email, or machine:name) → plan
   const add = (key, m, a) => {
-    if (!plans.has(key)) plans.set(key, { names: new Set(), email: a.email,
+    if (!plans.has(key)) plans.set(key, { key, email: a.email,
                                           org: a.orgUuid || '',
                                           orgName: '', tier: '',
-                                          readings: [], broken: [] });
+                                          readings: [], waiting: [], broken: [] });
     const p = plans.get(key);
-    p.names.add(a.name);
     p.email = p.email || a.email;
     p.orgName = p.orgName || a.orgName || '';
     p.tier = p.tier || a.tier || '';
     const entry = { mid: m.id, machine: (m.name || m.id).replace(/^clawd-/, ''), a };
     // a signed-out login is a footnote ON its plan's card, not a separate
     // scary card — the plan itself may be perfectly healthy elsewhere
-    if (a.status === 'ready' && a.headroom != null) p.readings.push(entry);
-    else p.broken.push(entry);
+    if (a.status !== 'ready') p.broken.push(entry);
+    else if (a.headroom != null) p.readings.push(entry);
+    else p.waiting.push(entry);                  // signed in, first usage poll not back yet
   };
   const entries = [];
   machines.forEach(m => {
@@ -6323,7 +6374,7 @@ function renderPlanSummary(body, machines) {
     // stable identity: the org's own name (token-bound, from the profile
     // endpoint) beats the email guess; per-machine account names
     // (ef / default / …) are just local folder labels and vary by box
-    p.title = acctIdent({ email: p.email, orgName: p.orgName }) || [...p.names][0];
+    p.title = acctIdent({ email: p.email, orgName: p.orgName }) || [...p.readings, ...p.waiting, ...p.broken][0].a.name;
   });
   // two pools under one email (personal + team org) would share a title —
   // disambiguate with the plan tier when it differs between them (max 5x vs
@@ -6345,6 +6396,7 @@ function renderPlanSummary(body, machines) {
   // live plans first, freshest reading first; signed-out-everywhere plans sink
   rows.sort((x, y) => ((y.readings.length ? 1 : 0) - (x.readings.length ? 1 : 0))
                    || ((y.readings[0]?.a.checkedAt || 0) - (x.readings[0]?.a.checkedAt || 0)));
+  acctsKeepOrder(rows, p => 'p:' + p.key);
 
   const sec = document.createElement('div'); sec.className = 'amach-sec asum';
   const hd = document.createElement('div'); hd.className = 'amach-hd';
@@ -6359,6 +6411,7 @@ function renderPlanSummary(body, machines) {
   rows.forEach(p => {
     const fresh = p.readings[0], a = fresh && fresh.a;
     const card = document.createElement('div'); card.className = 'acct';
+    card.dataset.key = 'p:' + p.key;
     const row = document.createElement('div'); row.className = 'arow2';
     const id = document.createElement('div'); id.className = 'aid';
     const nm = document.createElement('div'); nm.className = 'aname'; nm.textContent = p.title;
@@ -6380,6 +6433,11 @@ function renderPlanSummary(body, machines) {
       bw.title = `freshest reading — ${fresh.machine}, ${accountAge(a.checkedAt)} ago`
                + (bind ? ` — the ${bind.label} window is the cap right now` : '');
       bw.appendChild(big); bw.appendChild(lbl);
+    } else if (p.waiting.length) {
+      big.textContent = '…';
+      const lbl = document.createElement('div'); lbl.className = 'abiglbl';
+      lbl.textContent = 'no reading yet';
+      bw.appendChild(big); bw.appendChild(lbl);
     } else {
       big.style.color = 'var(--err)';
       big.textContent = '⚠';
@@ -6400,7 +6458,9 @@ function renderPlanSummary(body, machines) {
     p.readings.forEach((r, i) => {
       if (seenMachine.has(r.mid)) return;
       seenMachine.add(r.mid);
-      const n = [...p.names].reduce((s, nm2) => s + accountSessionCount(r.mid, nm2), 0);
+      // this plan's logins ON THIS BOX: the same label can be another plan elsewhere
+      const n = [...p.readings, ...p.waiting, ...p.broken].filter(x => x.mid === r.mid)
+                  .reduce((s, x) => s + accountSessionCount(r.mid, x.a.name), 0);
       const c = document.createElement('span');
       c.className = 'amchip' + (i ? '' : ' fresh');
       c.textContent = `🖥️ ${r.machine} · ${Math.round(r.a.headroom)}% · ${accountAge(r.a.checkedAt)}`
@@ -6408,6 +6468,14 @@ function renderPlanSummary(body, machines) {
       c.title = `${r.machine} polled this plan ${accountAge(r.a.checkedAt)} ago and saw `
               + `${Math.round(r.a.headroom)}% headroom`
               + (n ? `; ${n} live session${n === 1 ? '' : 's'} on it there` : '');
+      chips.appendChild(c);
+    });
+    p.waiting.forEach(r => {
+      if (seenMachine.has(r.mid)) return;
+      seenMachine.add(r.mid);
+      const c = document.createElement('span');
+      c.className = 'amchip';
+      c.textContent = `🖥️ ${r.machine} · no reading yet`;
       chips.appendChild(c);
     });
     p.broken.forEach(r => {
@@ -6523,16 +6591,46 @@ function codexWinLabel(mins) {
        : mins ? `${mins}m` : 'window';
 }
 
+// The 🧠 page sorts by freshness, and freshness moves with every frame. Hold the
+// order it opened with, so a section can't slide under a finger; newcomers go last.
+const acctsRank = new Map();
+function acctsKeepOrder(list, keyOf) {
+  list.forEach(x => { if (!acctsRank.has(keyOf(x))) acctsRank.set(keyOf(x), acctsRank.size); });
+  list.sort((x, y) => acctsRank.get(keyOf(x)) - acctsRank.get(keyOf(y)));
+}
+// Make `a`'s children match `b`'s, keeping a's nodes (landmine 4). A child with a
+// data-key only ever becomes the same key; a button never becomes another button.
+function morphKids(a, b) {
+  const keyOf = n => (n && n.dataset && n.dataset.key) || '';
+  const n = b.childNodes.length;                   // now: unmatched children move out of b below
+  const keyed = new Map([...a.children].filter(keyOf).map(n => [keyOf(n), n]));
+  [...b.childNodes].forEach((want, i) => {
+    const old = keyed.get(keyOf(want));
+    if (old && old !== a.childNodes[i]) a.insertBefore(old, a.childNodes[i] || null);
+    const have = a.childNodes[i];
+    if (!have || keyOf(have) !== keyOf(want)) { a.insertBefore(want, have || null); return; }
+    if (have.nodeName !== want.nodeName
+        || (have.nodeName === 'BUTTON' && have.textContent !== want.textContent)) { have.replaceWith(want); return; }
+    if (have.nodeType === 3) { putProp(have, 'data', want.data); return; }
+    [...have.attributes].forEach(t => { if (!want.hasAttribute(t.name)) have.removeAttribute(t.name); });
+    [...want.attributes].forEach(t => { if (have.getAttribute(t.name) !== t.value) have.setAttribute(t.name, t.value); });
+    have.onclick = want.onclick;
+    morphKids(have, want);
+  });
+  while (a.childNodes.length > n) a.lastChild.remove();
+}
+
 // Populate the 🧠 page — a grid with one section per machine in fleet mode,
 // this harness alone in direct mode.
 function renderAccountsBody() {
   const body = document.getElementById('accountsbody');
   if (!body || accountsModal.hidden) return;
-  body.innerHTML = '';
+  const next = document.createElement('div');      // built detached, then morphed in: this runs on every accounts frame
 
   const section = (label, online, info, mid) => {
     const sec = document.createElement('div');
     sec.className = 'amach-sec' + (online ? '' : ' offline');
+    sec.dataset.key = 'm:' + mid;
     const hd = document.createElement('div'); hd.className = 'amach-hd';
     const dot = document.createElement('span');
     dot.className = 'sdot' + (online ? '' : ' dead');
@@ -6559,7 +6657,7 @@ function renderAccountsBody() {
     }
     sec.appendChild(hd);
     renderAccountsPanel(sec, info, mid);
-    body.appendChild(sec);
+    next.appendChild(sec);
   };
 
   if (!FLEET) {
@@ -6570,7 +6668,7 @@ function renderAccountsBody() {
       const h = document.createElement('div'); h.className = 'ahint2';
       h.textContent = machineList.length ? 'every machine is switched off — turn one on in 🖥️ machines'
                                          : 'no machines connected yet';
-      body.appendChild(h);
+      next.appendChild(h);
     }
     // freshest usage check first — the top section is the one whose numbers
     // you can trust; an offline box (stale by definition) sinks to the bottom
@@ -6578,14 +6676,17 @@ function renderAccountsBody() {
                                           .map(a => a.checkedAt || 0));
     machines.sort((x, y) => ((y.online ? 1 : 0) - (x.online ? 1 : 0))
                          || (lastCheck(y) - lastCheck(x)));
-    if (machines.length > 1) renderPlanSummary(body, machines);
+    acctsKeepOrder(machines, m => 'm:' + m.id);
+    if (machines.length > 1) renderPlanSummary(next, machines);
     machines.forEach(m => section((m.name || m.id).replace(/^clawd-/, ''),
                                   !!m.online, accountsInfoFor(m.id), m.id));
   }
+  morphKids(body, next);
 }
 
 function openAccounts() {
   accountsModal.hidden = false;
+  acctsRank.clear();
   renderAccountsBody();
   // freshen the meters on open (forced poll, cheap)
   if (!FLEET) hsend({ type: 'accountsRefresh' });
@@ -6687,16 +6788,22 @@ function ensureProjectChrome() {
       meta.textContent = 'external needs a GitHub URL (or owner/repo) — the fork/PR flow is gh-driven';
       return;
     }
+    if (!val.trim()) return;
+    let ok;
     if (FLEET && projMachine) {
       if (!isMachineOnline(projMachine)) { meta.textContent = `${projMachine} is offline`; return; }
-      if (kind === 'create') createProjectOnMachine(projMachine, val);
-      else if (kind === 'local') addLocalProjectOnMachine(projMachine, val);
-      else if (kind === 'external') addExternalProjectOnMachine(projMachine, val);
-      else cloneProjectOnMachine(projMachine, val);
-    } else if (kind === 'create') createProject(val);
-    else if (kind === 'local') addLocalProject(val);
-    else if (kind === 'external') addExternalProject(val);
-    else addProjectFromUrl(val);
+      if (kind === 'create') ok = createProjectOnMachine(projMachine, val);
+      else if (kind === 'local') ok = addLocalProjectOnMachine(projMachine, val);
+      else if (kind === 'external') ok = addExternalProjectOnMachine(projMachine, val);
+      else ok = cloneProjectOnMachine(projMachine, val);
+    } else if (kind === 'create') ok = createProject(val);
+    else if (kind === 'local') ok = addLocalProject(val);
+    else if (kind === 'external') ok = addExternalProject(val);
+    else ok = addProjectFromUrl(val);
+    if (!ok) {                                   // nothing was sent — keep what was typed
+      if (!ws || ws.readyState !== 1) meta.textContent = 'not connected — try again in a moment';
+      return;
+    }
     setProjectFilter(''); applyProjectFilter();
   };
   createBtn.onclick = () => submit('create');
@@ -7025,6 +7132,7 @@ function subscribe(cid, opts) {
   const switching = cid !== currentCid;   // 🟦 a reconnect to the SAME session keeps its summary on screen
   currentCid = cid;
   // Wipe the terminal; the server re-streams this session's screen right after.
+  if (softSwap) clearTimeout(softSwap.timer);
   if (soft) {
     const b = term.buffer && term.buffer.active;
     softSwap = { cid, chunks: [], timer: null, deadline: Date.now() + 3000,
@@ -7354,6 +7462,7 @@ let NEW_FOCUS_WAIT_MS = 30000;
 let newFocusTimer = null;
 function armNewFocusWatch(machine) {
   clearTimeout(newFocusTimer);
+  spawnCid = null;
   const mid = machine || (FLEET ? currentMachine : null);
   showSpawnVeil(mid);
   meta.textContent = 'starting a session' + (mid ? ' on ' + mid : '') + '…';
@@ -7492,8 +7601,7 @@ function pinnedSessions() {
 // (and, in fleet, a different machine) than the one currently open, so re-point
 // machine + project + pid before subscribing. Superset of openSession(), which
 // resolves the machine via the *open* project and so can't cross projects. Lands
-// on the terminal, but keeps you in the transcript if that's where you were
-// (cycling shouldn't yank you between views).
+// on the terminal.
 function focusSession(s) {
   if (isEjected(s.cid)) { openBreakout(s.cid, sessionHashFor(s)); return; }   // ⏏ it's in its own window — bring THAT forward
   pendingSendText = null;          // manual open cancels a queued new-session send
@@ -7570,6 +7678,7 @@ function newSession(targetMachine, engine) {
               || currentMachine || (pickMachineEntry(g) || {}).machineId;
     const me = spawnRows(g).find(m => m.machineId === mid) || pickMachineEntry(g);
     if (!me) { setView('projects'); return; }
+    if (!ws || ws.readyState !== 1) { meta.textContent = 'not connected — try again in a moment'; return; }   // before attachMachine, which blanks the screen
     attachMachine(me.machineId);
     currentPid = me.pid;
   }
@@ -7925,7 +8034,9 @@ function sendPin(cid, on) {
 function promptPinned(s, text) {
   const mid = FLEET ? (s._machine || machineForCid(s.cid)) : null;
   const frame = { type: 'send', cid: s.cid, text };
-  if (mid) hsendTo(mid, frame); else hsend(frame);
+  const sent = mid ? hsendTo(mid, frame) : hsend(frame);
+  if (sent) recordSent(s.cid, text);
+  return sent;
 }
 
 // Project label for a card that may live on another machine (the local
@@ -7941,6 +8052,8 @@ function sessionProjectName(s) {
 function renderPinBoard() {
   const board = document.getElementById('pinboard');
   const list = pinnedSessions();
+  const typed = new Map();              // half-typed prompts outlive the wipe
+  board.querySelectorAll('.pincard').forEach(c => { const v = c.querySelector('.pinrow input').value; if (v) typed.set(c.dataset.cid, v); });
   board.innerHTML = '';                 // the 🔎 filter lives in #pinhead, outside this wipe
   if (!list.length) {
     paintPinFilter(pinFilterTerms(), 0, 0);
@@ -8026,16 +8139,18 @@ function renderPinBoard() {
     prow.onclick = (e) => e.stopPropagation();
     const inp = document.createElement('input');
     inp.placeholder = 'prompt it (stays pinned)…';
+    inp.value = typed.get(s.cid) || '';
     const fire = () => {
       const text = inp.value.trim();
       if (!text) return;
-      promptPinned(s, text);
+      if (!promptPinned(s, text)) { meta.textContent = 'not connected — try again in a moment'; return; }   // the text stays in the input
       inp.value = ''; inp.placeholder = 'sent ✓';
       setTimeout(() => { inp.placeholder = 'prompt it (stays pinned)…'; }, 1500);
     };
     inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); fire(); } };
     const go = document.createElement('button');
     go.textContent = '📤'; go.title = 'send to this session';
+    go.onmousedown = (e) => e.preventDefault();   // keep the input focused: a blur lets the board repaint under this tap
     go.onclick = (e) => { e.stopPropagation(); fire(); };
     prow.append(inp, go);
     card.appendChild(prow);
@@ -8121,8 +8236,17 @@ function renderPinsUI() {
   const cnt = pinsBtn.querySelector('.pincount');
   if (cnt) { cnt.textContent = n; cnt.hidden = !n; }
   updatePinBtn();
-  if (currentView() === 'pins') renderPinBoard();
+  if (currentView() !== 'pins') return;
+  // Typing in a card's prompt holds the repaint (it would take the focus and the
+  // keyboard); leaving the input lets it through. A card that is gone never holds.
+  const ae = document.activeElement, card = ae && ae.matches('#pinboard .pinrow input') && ae.closest('.pincard');
+  pinHeld = !!card && pinnedSessions().some(s => s.cid === card.dataset.cid);
+  if (!pinHeld) renderPinBoard();
 }
+let pinHeld = false;       // a repaint is waiting for the prompt input to lose focus
+document.getElementById('pinboard').addEventListener('focusout', () => {
+  if (pinHeld) setTimeout(renderPinsUI, 300);   // after the tap that took the focus has done its click
+});
 
 // The in-session 📌 toggle beside the close-✕: pins the open session (and hops
 // you to the next one in the list — see hopAfterPin); on an already-pinned
@@ -8140,7 +8264,7 @@ function updatePinBtn() {
     : 'Pin this session — park it on the 📌 board and jump to the next session';
 }
 
-function setBusy(busy, label) {
+function setBusy(busy) {
   setStatus(busy ? 'working' : 'idle');
 }
 
@@ -8153,25 +8277,25 @@ function handleHook(m) {
   // A fresh user prompt means you're driving the TTY yourself — cancel any pending
   // auto-return (don't yank you back to where a question pulled you from).
   if (ev === 'UserPromptSubmit') {
-    setBusy(true, null); viewBeforeQuestion = null; deferredView = null;
+    setBusy(true); viewBeforeQuestion = null; deferredView = null;
     // the tldr chip's turn (auto or tapped) leaves the 🟦 block + 🔊 voice on the real answer
     if (!d.tldrQuiet) { clearTldr(); stopSpeech(); }
   }
   else if (ev === 'PreToolUse')  {
-    setBusy(true, tool);
+    setBusy(true);
     // these tools render an interactive prompt that only shows in the TUI
     if (tool === 'AskUserQuestion' || tool === 'ExitPlanMode') openTtyForQuestion();
     else restoreViewAfterQuestion();          // a normal tool starting = prior prompt was answered
   }
   else if (ev === 'PostToolUse') {
-    setBusy(true, tool);
+    setBusy(true);
     if (tool === 'AskUserQuestion' || tool === 'ExitPlanMode') restoreViewAfterQuestion();
   }
-  else if (ev === 'Stop')        { setBusy(false, null); restoreViewAfterQuestion(); }
-  else if (ev === 'SessionStart') { setBusy(false, null); if (pendingSendText) setTimeout(flushPendingSend, 500); }
+  else if (ev === 'Stop')        { setBusy(false); restoreViewAfterQuestion(); }
+  else if (ev === 'SessionStart') { setBusy(false); if (pendingSendText) setTimeout(flushPendingSend, 500); }
   else if (ev === 'SessionEnd')  { setStatus('ended'); }
   else if (ev === 'Notification') {
-    setBusy(m.busy, d.message ? d.message.slice(0,40) : null);
+    setBusy(m.busy);
     openTtyForQuestion();                      // permission / "needs your input" — surface the TUI
   }
 }
@@ -8257,10 +8381,12 @@ document.addEventListener('click', (e) => {
 });
 
 // Minimal, XSS-safe markdown: escape first, then format a common subset.
-function escHtml(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function escHtml(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function mdToHtml(src) {
   const blocks = [], inline = [];
   const SB=String.fromCharCode(57344),SE=String.fromCharCode(57345),IB=String.fromCharCode(57346),IE=String.fromCharCode(57347);
+  const HOLD = new RegExp('[' + SB + '-' + IE + ']', 'g');
+  src = src.replace(HOLD, '');               // our placeholder characters, never the text's
   src = src.replace(/```(\w*)\n?([\s\S]*?)```/g, (m, lang, code) => {
     blocks.push('<pre><code>' + escHtml(code.replace(/\n$/,'')) + '</code></pre>');
     return SB + (blocks.length - 1) + SE;
@@ -8274,8 +8400,8 @@ function mdToHtml(src) {
   // browser window — on iOS, out of the installed PWA into Safari. Only genuinely
   // external links get a new tab.
   src = src.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    (m, label, url) => {
-      const h = url.replace(/"/g, '%22');
+    (m, label, h) => {
+      if (h.search(HOLD) !== -1) return m;   // code inside the url: its HTML would land in the href
       return inAppHash(h) ? '<a href="' + h + '">' + label + '</a>'
                           : '<a href="' + h + '" target="_blank" rel="noopener">' + label + '</a>';
     });
@@ -8437,7 +8563,8 @@ function fileCtype(f) {   // null → not an accepted type
 // `opts` (skill chips): {glyph, label, fold(path) → the message line}. A plain
 // file needs none — its path is what gets folded into the message.
 async function uploadFile(file, opts = {}) {
-  if (FLEET && !currentMachine) return;   // fleet: no machine selected → nowhere to upload to
+  const mid = currentMachine;             // shrinking takes a moment; a tab switch meanwhile must not move the file
+  if (FLEET && !mid) return;              // fleet: no machine selected → nowhere to upload to
   const ctype = fileCtype(file);
   const isImage = (ctype || '').startsWith('image/');
   const slot = { pending: true, url: isImage ? URL.createObjectURL(file) : null,
@@ -8462,7 +8589,7 @@ async function uploadFile(file, opts = {}) {
     // currentMachine is fleet-only state and stays null here).
     // Fleet also carries the passkey session token (`s=`): the relay refuses
     // uploads without a live one (the POST used to be credential-free).
-    const mq = FLEET ? `&machine=${encodeURIComponent(currentMachine)}&s=${encodeURIComponent(loadSession())}` : '';
+    const mq = FLEET ? `&machine=${encodeURIComponent(mid)}&s=${encodeURIComponent(loadSession())}` : '';
     const res = await fetch(`/upload?t=${encodeURIComponent(token)}${mq}`, {
       method: 'POST', headers: { 'Content-Type': hdr }, body: file });
     if (!res.ok) throw new Error(`upload failed (${res.status})`);
@@ -8503,7 +8630,7 @@ function addPending(key, display) {
   pendingEl.appendChild(d);
   const p = { key, el: d, tag };
   pendingMsgs.push(p);
-  const w = Object.values(sendWait).find(w => w.full === key && w.cid === currentCid);
+  const w = Object.values(sendWait).find(w => w.full === key && w.cid === currentCid && w.state !== 'retried');
   if (w) paintPending(p, w);           // a receipt that already landed (or already went missing)
   return p;
 }
@@ -8608,10 +8735,14 @@ function flushPendingSend() {
   // slow or gone): a send now goes nowhere AND would spend the reload-recovery
   // copy below. Hold the text and re-check; armNewFocusWatch stands the spawn
   // down if the focus never comes, and SessionStart re-fires us when it does.
-  if (!currentCid) { clearTimeout(flushRetryTimer); flushRetryTimer = setTimeout(flushPendingSend, 2000); return; }
-  hsend({ type: 'send', text: pendingSendText });
-  stashOutbox(currentCid, pendingSendText);  // now bound to a real session — hold until confirmed
-  recordSent(currentCid, pendingSendText);   // and into the 🕘 archive like any other send
+  if (!spawnCid) {
+    if (!pendingNewFocus) { pendingSendText = null; return; }   // the spawn was refused: cc_pendingsend still has the text
+    clearTimeout(flushRetryTimer); flushRetryTimer = setTimeout(flushPendingSend, 2000); return;
+  }
+  // To the session it was typed for, by cid — you may be looking at another one by now.
+  hsendTo(machineForCid(spawnCid), { type: 'send', cid: spawnCid, text: pendingSendText });
+  stashOutbox(spawnCid, pendingSendText);    // now bound to a real session — hold until confirmed
+  recordSent(spawnCid, pendingSendText);     // and into the 🕘 archive like any other send
   stashPending(null);                        // it's the outbox's job to recover it now
   pendingSendText = null;
 }
@@ -8833,7 +8964,7 @@ function renderClosedLog() {
     return;
   }
   if (empty) empty.remove();
-  let shown = 0;
+  let shown = 0, i = 0;
   for (const r of rows) {
     const key = closedKey(r);
     let node = have.get(key);
@@ -8841,7 +8972,8 @@ function renderClosedLog() {
     else closedRowFill(node, r);
     node.hidden = !closedMatches(r, q);
     if (!node.hidden) shown++;
-    closedListEl.appendChild(node);                    // append = move into sorted order (no rebuild)
+    const at = closedListEl.children[i++];
+    if (at !== node) closedListEl.insertBefore(node, at || null);   // move only what is out of order: a moved row drops the tap on it
   }
   let none = closedListEl.querySelector('.cl-nomatch');
   if (!shown) {
@@ -8895,6 +9027,7 @@ function reopenClosed(r) {
   if (!r) return;
   if (FLEET) {
     if (!r.machine || !isMachineOnline(r.machine)) { meta.textContent = 'that machine is offline'; return; }
+    if (!ws || ws.readyState !== 1) { meta.textContent = 'not connected — try again in a moment'; return; }   // before attachMachine, which blanks the screen
     attachMachine(r.machine);
   }
   const sent = r.machine ? hsendTo(r.machine, { type: 'reopen', cid: r.cid })
@@ -9190,9 +9323,10 @@ document.getElementById('skillbookclose').onclick = () => { skillbookEl.hidden =
 skillbookEl.addEventListener('pointerdown', (e) => { if (e.target === skillbookEl) skillbookEl.hidden = true; });
 
 let activeDraftId = null;   // which context's draft is currently sitting in the box
+let boxLoose = false;       // the box holds words written while no context owned it (a session still spawning)
 // Persist the box into the context it belongs to (called as you type, and before any swap).
 function saveDraft() {
-  if (!activeDraftId) return;
+  if (!activeDraftId) { boxLoose = true; return; }
   try { box.value ? localStorage.setItem(draftKey(activeDraftId), box.value)
                   : localStorage.removeItem(draftKey(activeDraftId)); } catch {}
 }
@@ -9223,7 +9357,9 @@ function restoreBoxFocus() {
 function syncComposer() {
   const id = currentDraftId();
   if (id === activeDraftId) return;          // same context — leave the box alone
-  saveDraft();                               // stash the outgoing context first
+  const loose = !activeDraftId && boxLoose ? box.value : '';   // typed while it spawned: goes along into the session that opens
+  boxLoose = false;
+  if (activeDraftId) saveDraft();            // stash the outgoing context first
   activeDraftId = id;
   if (!id) { box.value = ''; autosizeBox(); return; }   // projects rung — nothing to compose
   let v = '';
@@ -9243,7 +9379,9 @@ function syncComposer() {
     } else if (!v && !sessionStorage.getItem(outackKey(id)))   // a RECEIVED send shows as its ✓ box instead
       v = sessionStorage.getItem(outboxKey(id)) || '';         // session recovers an unconfirmed send (per-tab)
   } catch {}
+  if (loose.trim() && loose !== v) v = v ? v + '\n' + loose : loose;
   box.value = v;
+  if (loose) saveDraft();
   autosizeBox();                             // size to the restored draft (or shrink back if empty)
   restoreBoxFocus();                         // if a reload stole focus mid-type, put it back here
 }
@@ -9278,10 +9416,15 @@ function sendMessage() {
   // last words finalize only after the stream closes (Deepgram flushes on
   // CloseStream, Web Speech on stop) — sending at once would drop them. Capped
   // so a dead socket can't hold a message hostage; the guard still applies.
-  if (recOn) { stopRecThen(sendMessage); return; }
+  // Switched tabs during the wait? Then the box holds another session's draft: leave it.
+  if (recOn) { const ctx = activeDraftId; stopRecThen(() => { if (activeDraftId === ctx) sendMessage(); }); return; }
   const text = box.value.trim();
   // PM view: the composer talks to the current PM thread (HTTP), not a WS session.
-  if (currentView() === 'pm') { if (text) { box.value = ''; autosizeBox(); clearDraft(); pmSend(text); } return; }
+  if (currentView() === 'pm') {
+    if (text && !pmBusy) { box.value = ''; autosizeBox(); clearDraft(); }   // busy: pmSend refuses, the text stays here
+    pmSend(text);
+    return;
+  }
   // `/new` is a console-level command — it spins up a fresh claude session
   // rather than being typed into the current one.
   if (/^\/new(\s|$)/.test(text)) { box.value = ''; autosizeBox(); clearDraft(); newSession(); return; }
@@ -9349,6 +9492,10 @@ function composeSend(text, ready) {
 // with the page either way).
 function holdSend(text, batch) {
   const ctx = currentDraftId(), cid = currentCid;
+  // Entered while its session was still spawning: no context yet, so it belongs
+  // to the cid the focus names (until then, to the box on screen).
+  const spawning = !ctx && !!pendingNewFocus;
+  const home = () => spawning ? (spawnCid || currentDraftId()) : ctx;
   attachments = []; renderChips();
   box.value = ''; autosizeBox();
   const d = document.createElement('div');
@@ -9363,15 +9510,15 @@ function holdSend(text, batch) {
   // context's draft — in front of anything typed there since — so it is in the
   // composer when you return. (The attachments can't ride a draft; the words can.)
   const keepForLater = () => {
-    if (!ctx || !text) return;
+    if (!home() || !text) return;
     try {
-      const k = draftKey(ctx), cur = localStorage.getItem(k) || '';
+      const k = draftKey(home()), cur = localStorage.getItem(k) || '';
       if (cur !== text && !cur.startsWith(text + '\n')) localStorage.setItem(k, text + (cur ? '\n' + cur : ''));
     } catch {}
   };
   const restore = () => {          // message back where it came from, chips and all
     d.remove();
-    if (currentDraftId() !== ctx) { keepForLater(); return; }
+    if (currentDraftId() !== home()) { keepForLater(); return; }
     attachments = [...batch, ...attachments]; renderChips();
     box.value = text + (box.value && text ? '\n' : '') + box.value; autosizeBox(); saveDraft();
     box.focus();
@@ -9384,7 +9531,15 @@ function holdSend(text, batch) {
     d.remove();
     if (batch.some(a => a.error)) { restore(); return; }
     const ready = batch.filter(a => a.path);
-    if (currentDraftId() !== ctx) {
+    if (spawning && spawnCid && !pendingSendText) {   // its session came up meanwhile: deliver like text queued before the spawn
+      const full = composeSend(text, ready);
+      pendingSendText = full; stashOutbox(spawnCid, full);
+      if (currentCid === spawnCid) addPending(full, text || full);
+      setTimeout(flushPendingSend, 8000);
+      return;
+    }
+    if (spawning && !spawnCid && currentDraftId()) { restore(); return; }   // no session came: back into the box, unsent
+    if (currentDraftId() !== home()) {
       // You navigated away mid-upload. A `send` frame carries no cid — it lands
       // in whatever session the socket is bound to NOW, i.e. the wrong one — so
       // never send here: stash the composed message (paths and all) in that
@@ -9735,7 +9890,8 @@ tldrBtn.classList.toggle('on', tldrOn);
 
 // -- voice: read replies aloud (TTS) + dictate into the box (STT) -------------
 // TTS prefers ElevenLabs (server-proxied via /tts when ELEVENLABS_API_KEY is set)
-// and falls back to the browser-native Web Speech voice. STT rides Web Speech.
+// and falls back to the browser-native Web Speech voice. STT is Deepgram when the
+// box has a key, else Web Speech.
 const ttsBtn = document.getElementById('ttsBtn');
 const micBtn = document.getElementById('micBtn');
 
@@ -9746,16 +9902,18 @@ let serverTts = FLEET;                 // direct: true once /config reports an E
                                        // socket path (`tts` verb) and fall back per line if the box has no key
 try { ttsOn = localStorage.getItem('cc_tts') === '1'; } catch {}
 // Probe the server once: with a key we route audio through /tts (better voice).
-// /config is token-gated (it leaks workdir/lanIp); send the token we hold. In
-// fleet mode the relay doesn't serve /config, so this just falls through to catch.
+// /config is token-gated; send the token we hold. Direct mode only: the relay
+// doesn't serve /config.
 if (!FLEET) fetch('/config?t=' + encodeURIComponent(token)).then(r => r.json()).then(c => { serverTts = !!c.tts; }).catch(() => {});
 
 // ElevenLabs playback queue. speak() fires per streamed chunk and the fetches
 // return out of order, so we play strictly in enqueue order. Each item carries
 // an AbortController so toggling TTS off cancels in-flight fetches and audio.
 let audioQueue = [], audioPlaying = false, audioEl = null;
+let audioGen = 0;                      // bumped by every stop, so a line still being fetched can't speak after it
 const audioAborts = new Set();
 function stopServerAudio() {
+  audioGen++;
   audioAborts.forEach(a => { try { a.abort(); } catch {} }); audioAborts.clear();
   audioQueue = []; audioPlaying = false;
   if (audioEl) { try { audioEl.pause(); } catch {} audioEl = null; }
@@ -9765,7 +9923,9 @@ function playNext() {
   const item = audioQueue.shift();
   if (!item) { if (!audioEl) ttsBtn.classList.remove('speaking'); return; }
   audioPlaying = true;
+  const gen = audioGen;
   item.urlP.then(url => {
+    if (gen !== audioGen) { if (url) URL.revokeObjectURL(url); return; }
     if (!ttsOn) { audioPlaying = false; return playNext(); }
     if (url == null) {      // no ElevenLabs for this line (no key on the box / upstream error) → browser voice
       audioPlaying = false;
@@ -9780,7 +9940,10 @@ function playNext() {
       if (audioEl === a) audioEl = null;
       playNext();
     };
-    a.play().catch(() => { audioPlaying = false; playNext(); });
+    a.play().catch(() => {
+      if (audioEl !== a) return;       // stopped before it started: not this line's queue any more
+      audioEl = null; URL.revokeObjectURL(url); audioPlaying = false; playNext();
+    });
   });
 }
 const TTS_RATE = 1.0;                  // tempo, ElevenLabs and browser voice alike (1.25 was too fast — 2026-09-05)
@@ -10149,7 +10312,7 @@ function sttSyncPull(force) {
   if (!FLEET || (sttPulled && !force)) return;
   sttPulled = true;
   fetch(sttSyncUrl(), { cache: 'no-store' }).then(r => r.ok ? r.text() : null).then(txt => {
-    if (txt === null) return;
+    if (txt === null || sttPushT) return;   // your edit isn't on the relay yet: this copy is older
     const ae = document.activeElement;
     if (ae && ae.classList && ae.classList.contains('settext')) return;   // mid-edit: theirs would clobber yours
     if (txt !== sttWords()) {
@@ -10161,8 +10324,9 @@ function sttSyncPull(force) {
 function sttSyncPush() {
   if (!FLEET) return;
   clearTimeout(sttPushT);
-  sttPushT = setTimeout(() => {
-    fetch(sttSyncUrl(), { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: sttWords() }).catch(() => {});
+  const t = sttPushT = setTimeout(() => {
+    fetch(sttSyncUrl(), { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: sttWords() })
+      .catch(() => {}).then(() => { if (sttPushT === t) sttPushT = null; });
   }, 800);
 }
 // The keyterm list: your words first, then the harness's own, then every project
@@ -10246,14 +10410,14 @@ function micSay(msg) {
   const was = box.placeholder; box.placeholder = '🎤 ' + msg;
   setTimeout(() => { if (box.placeholder === '🎤 ' + msg) box.placeholder = was; }, 6000);
 }
-function dgFallback(d) {
+function dgFallback(d, why) {
   // this hold lost its Deepgram path (mic denied, socket refused) → Web Speech
   // finishes the hold, the creds are dropped and re-asked for next time
   if (d && dg === d) { dgStop(); dg = null; }
   dgLog('fallback: recOn=' + recOn + ' engine=' + recEngine + ' SR=' + !!SR);
   if (!recOn || recEngine !== 'dg') return;
   sttCreds = null; sttAsk();
-  micSay('Deepgram socket refused ' + (d ? d.tries : 0) + '×' + (SR ? ' — trying the browser' : ''));
+  micSay((why || 'Deepgram socket refused ' + (d ? d.tries : 0) + '×') + (SR ? ' — trying the browser' : ''));
   if (!SR) { stopRec(); return; }
   recEngine = 'sr'; rec = rec || buildRec(); try { rec.start(); } catch {}
 }
@@ -10301,7 +10465,7 @@ function dgStart(creds) {
     if (dgCtx.state !== 'running') { try { dgCtx.resume(); } catch {} }
     dgLog('start: ctx=' + dgCtx.state + ' ' + dgCtx.sampleRate + 'Hz mediaDevices=' + !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) + ' proto=' + creds.proto);
     dgOpen(d);
-  } catch (e) { dgLog('start threw: ' + (e && e.message)); dgFallback(d); return; }
+  } catch (e) { dgLog('start threw: ' + (e && e.message)); dgFallback(d, 'the mic did not start (' + (e && e.name) + ')'); return; }
   streamP.then(stream => {
     if (dg !== d || d.done) { stream.getTracks().forEach(t => t.stop()); return; }
     dgLog('mic stream ok (' + stream.getTracks().map(t => t.label + ':' + t.readyState).join(',') + ') ctx=' + dgCtx.state);
@@ -10322,7 +10486,7 @@ function dgStart(creds) {
     };
     d.src.connect(d.proc); d.proc.connect(dgCtx.destination);   // a processor only ticks when wired to the sink
     const tickLog = setInterval(() => { if (d.done) { clearInterval(tickLog); return; } dgLog('audio: ' + ticks + ' buffers in ' + (Date.now() - t0) + ' ms, ctx=' + dgCtx.state + ' open=' + d.open); if (Date.now() - t0 > 6000) clearInterval(tickLog); }, 2000);
-  }).catch((e) => { dgLog('mic stream FAILED: ' + (e && (e.name + ' ' + e.message))); dgFallback(d); });
+  }).catch((e) => { dgLog('mic stream FAILED: ' + (e && (e.name + ' ' + e.message))); dgFallback(d, 'no microphone (' + (e && e.name) + ')'); });
 }
 // One socket attempt for hold `d`. A socket that dies before the first result is
 // reopened up to DG_TRIES times (0.3 / 0.6 / 1.2 s) with the mic kept and the
@@ -10355,6 +10519,10 @@ function dgOpen(d) {
     if (d.ws !== w) return;
     d.open = false;
     dgLog('socket closed code=' + (e && e.code) + ' got=' + d.got + ' done=' + d.done + ' try=' + d.tries);
+    if (dg === d && !d.done && d.got) {        // dropped mid-dictation: keep the words shown, then reconnect like a first try
+      if (recTail) { recSkip = 0; recApply(recTail, '', true); }
+      d.got = false; d.tries = 1;
+    }
     if (dg === d && !d.done && !d.got) {
       if (d.tries < DG_TRIES) { setTimeout(() => { if (dg === d && !d.done) { try { dgOpen(d); } catch (err) { dgLog('reopen threw: ' + err); dgFallback(d); } } }, 300 * Math.pow(2, d.tries - 1)); return; }
       dgFallback(d);                           // refused every time → finish with Web Speech (where there is one)
@@ -10388,7 +10556,7 @@ function startRec() {
   // the tap, and Chrome's echo canceller muted the user's first words under it
   // (10-05: "red, I start talking, the first three or four words are cut off").
   if (synth) synth.cancel();
-  if (audioEl || audioQueue.length) { dgLog('barge-in: voice stopped'); stopServerAudio(); ttsBtn.classList.remove('speaking'); }
+  if (audioEl || audioPlaying || audioQueue.length) { dgLog('barge-in: voice stopped'); stopServerAudio(); ttsBtn.classList.remove('speaking'); }
   recPre = box.value; recPost = ''; recWrote = box.value; recCtx = activeDraftId; recTail = ''; recSkip = 0;
   recOn = true;
   micBtn.classList.add('arming'); box.focus();   // red only once audio arrives (micLive)
@@ -10510,7 +10678,8 @@ function applyTodos(map) {
 }
 function todoSend(op, iid, extra) {
   const f = Object.assign({ type: 'todo', op, iron: iid }, extra || {});
-  if (FLEET) relaySend(f); else hsend(f);
+  if (FLEET) { relaySend(f); return true; }   // queued until the relay is back
+  return hsend(f);
 }
 // the panel is UP BY DEFAULT (Austin, 09-23) and its state is remembered PER
 // IRON on this device — ✕ keeps it down for that iron until ☑ brings it back
@@ -10535,7 +10704,6 @@ function todoTellText(iron) {
     'the `harness-todo` CLI on your PATH (the iron-todo skill): `harness-todo` shows it, `harness-todo add <text>` adds one item, ' +
     '`harness-todo done <words>` checks one off. Add everything still open from this session to it, one short item per task.';
 }
-// One structure for both hosts (the overlay + the iron page), built once.
 // the panel's size is the user's (drag the bar between the tty and the list —
 // Austin, 09-23): width on desktop, sheet height on touch; per device
 const TODO_W_MIN = 200, TODO_H_MIN = 120;
@@ -10599,7 +10767,9 @@ function todoBuild(root, closable) {
   const plus = document.createElement('button'); plus.type = 'submit'; plus.textContent = '＋'; plus.title = 'add';
   form.appendChild(inp); form.appendChild(plus);
   form.onsubmit = (e) => { e.preventDefault(); const t = inp.value.trim(); if (!t || !root._iid) return;
-    todoSend('add', root._iid, { text: t, key: todoCurrentKey() }); inp.value = ''; inp.focus(); };
+    if (todoSend('add', root._iid, { text: t, key: todoCurrentKey() })) inp.value = '';
+    else meta.textContent = 'not connected — try again in a moment';
+    inp.focus(); };
   root.appendChild(form);
   const list = document.createElement('div'); list.className = 'tdl'; root.appendChild(list);
   const empty = document.createElement('div'); empty.className = 'tdempty'; empty.textContent = 'nothing on this iron yet';
@@ -10849,14 +11019,10 @@ function ironDelete(id) {
 // Put a project in an iron (ironId '' → just remove it). One iron per project.
 function ironAssign(rowId, ironId) {
   if (FLEET) {
-    for (const i of ironList) {
-      const m = ironMemberIds(i), at = m.indexOf(rowId);
-      if (at !== -1 && i.id !== ironId) m.splice(at, 1);
-    }
-    if (ironId) {
-      const t = ironById(ironId);
-      if (t) { t.keys = t.keys || []; if (!t.keys.includes(rowId)) t.keys.push(rowId); }
-    }
+    // by canonical key: the member may be stored as `name:<x>` for a row now keyed by URL
+    const k = ironKeyCanon(rowId), t = ironId && ironById(ironId);
+    for (const i of ironList) if (i !== t) i.keys = ironMemberIds(i).filter(id => ironKeyCanon(id) !== k);
+    if (t && !ironHasKey(t, rowId)) (t.keys = t.keys || []).push(rowId);
     ironsPush(); renderIronsUI();
   } else hsend({ type: 'ironAssign', pid: rowId, iron: ironId });
 }
@@ -11460,7 +11626,6 @@ function ironAddMatches() {
 }
 function renderIronAdd() {
   const iron = ironById(currentIronId); if (!iron) return;
-  const mine = new Set(ironMemberIds(iron));
   const rows = ironAddMatches();
   if (ironAddSel >= rows.length) ironAddSel = Math.max(0, rows.length - 1);
   ironAddListEl.innerHTML = '';
@@ -11472,7 +11637,7 @@ function renderIronAdd() {
   }
   rows.forEach((p, i) => {
     const b = document.createElement('button');
-    const inx = mine.has(p.id);
+    const inx = ironHasKey(iron, p.id);
     if (inx) b.classList.add('inx');
     if (i === ironAddSel && !isTouch) b.classList.add('ksel');   // ↑/↓ highlight, keyboard only
     const other = !inx && ironForRow(p.id);
@@ -11487,7 +11652,7 @@ function renderIronAdd() {
 }
 function ironAddToggle(p) {
   const iron = ironById(currentIronId); if (!iron) return;
-  const inx = ironMemberIds(iron).includes(p.id);
+  const inx = ironHasKey(iron, p.id);
   ironAssign(p.id, inx ? '' : iron.id);
   renderIronAdd();          // fleet mutates synchronously; direct repaints again on the broadcast
 }
@@ -11523,8 +11688,7 @@ const ironDescMeta = {};              // iron id -> {key, at, inflight} — per-
 const IRON_DESC_TTL = 3600e3;         // re-describe an untouched iron at most hourly
 const IRON_DESC_RETRY = 600e3;        // an EMPTY answer (gateway unconfigured/failing) backs off too — else the repaint loop re-asks at round-trip rate
 function ironDescContext(iron) {
-  const ids = ironMemberIds(iron);
-  const rows = projectRows().filter(r => ids.includes(r.id));
+  const rows = projectRows().filter(r => ironHasKey(iron, r.id));
   if (!rows.length) return null;      // empty iron — nothing to describe
   const sess = ironSessions(iron).slice(0, 24);
   return 'iron title: ' + iron.title +
@@ -11625,9 +11789,6 @@ function ctaStillTrue(s) {
   if (cur.usagePct >= CTA_HOT) return target.usagePct < CTA_HOT;
   return cur.usagePct - target.usagePct >= CTA_GAP;
 }
-// Pill beside the close-✕ (top-right): model · ctx% · 🔑 account · machine.
-// Re-run on view changes AND on `sessions` frames: model, context and the
-// account all ride session metadata, which can land after the view is open.
 // ☰ session task list: the chip under the corner buttons + its panel. Fed by
 // `sessions` frames (s.tasks = {hi, lo, done, at, items}); ops go back as
 // `stask` frames and the next `sessions` frame is the ack. Reconciled by id,
@@ -11711,6 +11872,9 @@ function renderTasks(s) {
     prev = n;
   }
 }
+// Pill beside the close-✕ (top-right): model · ctx% · 🔑 account · machine.
+// Re-run on view changes AND on `sessions` frames: model, context and the
+// account all ride session metadata, which can land after the view is open.
 function refreshSessionTag() {
   const v = currentView();
   const inSession = v === 'tty' && !!currentCid;
@@ -12138,7 +12302,7 @@ function resolvePendingNavFleet(nav) {
   // host (session on head, default heart) from landing on the wrong machine.
   let entry = null;
   if (nav.machine) {
-    entry = g.machines.find(me => me.machineId === nav.machine);
+    entry = spawnRows(g).find(me => me.machineId === nav.machine);
     // The URL names a specific host but it isn't in this project group yet — its
     // project list probably hasn't loaded. WAIT for it (resolve re-runs on each
     // machine's reply) instead of falling back to another machine, which would
@@ -12539,8 +12703,8 @@ let swipeTap = false;   // set when a gesture commits to horizontal → suppress
 stage.addEventListener('touchstart', (e) => {
   swOn = e.touches.length === 1;
   swipeTap = false;
-  // Don't hijack drags inside the message box (text selection / caret placement).
-  if (e.target.closest('#box, #ttytext')) { swOn = false; return; }
+  // Don't hijack drags inside a text box (text selection / caret placement).
+  if (e.target.closest('#box, #ttytext, input, textarea:not(.xterm-helper-textarea)')) { swOn = false; return; }
   if (!swOn) return;
   const t = e.touches[0]; swX = t.clientX; swY = t.clientY; swT = Date.now(); swAxis = null;
 }, { capture: true, passive: true });
@@ -12629,13 +12793,14 @@ function settingSelectRow(title, sub, { options, value = '', disabled = false, o
   return row;
 }
 
-function renderSettings() {
+function renderSettings(force) {
   // Repaint, don't rebuild under a finger (landmine 4): `machines` frames re-run
   // this while the page is open — wiping the 🎤 word box mid-word stole focus
-  // and the half-typed line (2026-09-13). While you're typing in it, skip the
-  // repaint; the next frame after you leave the box catches everything up.
+  // and the half-typed line (2026-09-13), and wiping the machine select snaps
+  // its open dropdown shut. While either has focus, skip the repaint; the next
+  // frame after you leave it catches everything up. `force` = the select's own pick.
   const ae = document.activeElement;
-  if (ae && ae.classList && ae.classList.contains('settext') && settingsBody.contains(ae)) return;
+  if (!force && ae && ae.matches && ae.matches('.settext, select') && settingsBody.contains(ae)) return;
   settingsBody.innerHTML = '';
 
   // ── notifications ──────────────────────────────────────────────────────────
@@ -12693,7 +12858,7 @@ function renderSettings() {
       { options: opts2, value: pref || '', disabled: !workers.length,
         onChange: (v) => {
           setCloneDefaultMachine(v || null);
-          renderSettings();       // re-read: the sub-line names where repos land now
+          renderSettings(true);   // re-read: the sub-line names where repos land now
           renderProjectRung();    // the rung's 'default/all · new repos → X' label follows
         } });
   }
@@ -12722,7 +12887,6 @@ function settingTextRow(title, sub, { value = '', placeholder = '', onInput = nu
 }
 function renderSttSetting() {
   const live = sttCredsOk();
-  sttSyncPull(true);                                          // ⚙️ opened: show the fleet's current list
   settingsBody.appendChild(settingTextRow('🎤 words the mic should know',
     (live ? 'Deepgram is live on this box: ' : 'no Deepgram key on this box yet (DEEPGRAM_API_KEY in .clawd-harness.env) — until then the browser\'s own recognizer dictates and this list waits. ')
       + 'names dictation keeps getting wrong, one per line (capitalize proper nouns). A word only nudges the recognizer; when it keeps writing two words for one, add a rule: "on chain => onchain" rewrites it every time.',
@@ -12738,7 +12902,10 @@ function sttBuiltin() {
   return sttTerms().filter(t => !mine.has(t.toLowerCase()));
 }
 
-function openSettings() { renderSettings(); settingsModal.hidden = false; }
+function openSettings() {
+  renderSettings(); settingsModal.hidden = false;
+  sttSyncPull(true);                   // show the fleet's current 🎤 list (here only: a pull per repaint undid fresh edits)
+}
 document.getElementById('settingsBtn').onclick = () => openSettings();
 document.getElementById('settingsclose').onclick = () => { settingsModal.hidden = true; };
 
@@ -12756,6 +12923,10 @@ window.addEventListener('keydown', (e) => {
       !document.getElementById('passkey').hidden) return;   // gated — nowhere to go
   if (!machinesModal.hidden) { machinesModal.hidden = true; e.preventDefault(); return; }
   if (!settingsModal.hidden) { settingsModal.hidden = true; e.preventDefault(); return; }
+  if (!ironPickModal.hidden) { closeIronPicker(); e.preventDefault(); return; }
+  for (const m of [accountsModal, sentlogEl, closedlogEl, skillbookEl, ironAddModal, ironEditEl])
+    if (!m.hidden) { m.hidden = true; e.preventDefault(); return; }
+  if (!document.getElementById('ttytext').hidden) { closeTtyText(); e.preventDefault(); return; }
   const el = document.activeElement;
   if (el && el.closest && el.closest('#term, #peekterm')) return;   // live terminal owns Esc (claude's TUI)
   if (currentView() === 'projects') return;                 // already home
@@ -12948,6 +13119,20 @@ function pmCardGot(el, card, ok) {
   pmMessages.forEach(m => (m.cards || []).forEach((c, i) => { if (c.id === card.id) m.cards[i] = card; }));
   if (card.state !== 'open') { el._form = false; if (ok) pmCardDraft(card.id, null); }
   pmPaintCard(el, card);
+  // the feed may have been rebuilt while this press was in flight: `el` is then
+  // off screen, and the card on screen is another node with the same id
+  const live = [...pmfeed.querySelectorAll('.pmcard')].find(n => n !== el && n.dataset.did === card.id);
+  if (live) { if (card.state !== 'open') live._form = false; pmPaintCard(live, card); }
+}
+// A newer list asks about the same session again: the server marks the old card
+// superseded, so show that on the ones already in the feed.
+function pmSupersede(cards) {
+  const key = c => (c.machine || '') + '|' + c.cid, now = new Set(cards.map(key)), ids = new Set(cards.map(c => c.id));
+  const old = c => c.state === 'open' && !ids.has(c.id) && now.has(key(c));
+  pmMessages.forEach(m => (m.cards || []).forEach((c, i) => { if (old(c)) m.cards[i] = { ...c, state: 'superseded' }; }));
+  pmfeed.querySelectorAll('.pmcard').forEach(n => {
+    if (!n._form && old(n._card)) pmPaintCard(n, { ...n._card, state: 'superseded' });   // an answer being typed keeps its box
+  });
 }
 async function pmCardAct(el, action, text) {
   if (el.classList.contains('busy')) return;            // a double tap is one press
@@ -13086,7 +13271,7 @@ async function openPM() {
   try { pmApplyThreads(await pmApi('/api/threads')); } catch (e) { /* controller offline → greeting */ }
   await pmLoadMessages();
   syncComposer();                      // swap the footer box to this thread's draft
-  setTimeout(() => box.focus(), 60);
+  if (!isTouch) setTimeout(() => box.focus(), 60);   // touch: don't pop the keyboard
 }
 async function pmSelect(tid) {
   if (tid === pmCurrent && pmLoaded) return;
@@ -13104,8 +13289,16 @@ async function pmArchive(tid) {
   try { pmApplyThreads(await pmApi('/api/thread/archive', pmPost({ id: tid }))); } catch (e) {}
   if (wasCurrent) { await pmLoadMessages(); syncComposer(); }
 }
+// A message the PM never got goes back into its thread's composer, in front of
+// anything typed there since.
+function pmGiveBack(tid, text) {
+  const id = 'pm:' + (tid || '_');
+  if (activeDraftId === id) { box.value = text + (box.value ? '\n' + box.value : ''); autosizeBox(); saveDraft(); return; }
+  try { const cur = localStorage.getItem(draftKey(id)); localStorage.setItem(draftKey(id), text + (cur ? '\n' + cur : '')); } catch {}
+}
 async function pmSend(text) {
-  if (pmBusy || !text.trim()) return;
+  if (!text.trim()) return;
+  if (pmBusy) { meta.textContent = 'the PM is still answering — send again when it is done'; return; }
   // Pin the turn to the thread it was sent from. You can switch threads while it
   // thinks (＋ new / a tab / ✕ no longer wait on the turn), and the incremental
   // append below writes straight into the DOM — so without this the reply would
@@ -13118,11 +13311,13 @@ async function pmSend(text) {
   pmShowThinking();                             // braille spinner + elapsed time, like a session
   let out;
   try { out = await pmApi('/api/chat', pmPost({ message: text })); }
-  catch (e) { out = { reply: '⚠️ controller unreachable (/pm)', trace: [] }; }
+  catch (e) { out = { error: 'controller unreachable (/pm)' }; }
+  if (out.error && !out.reply) { out.reply = '⚠️ ' + out.error; pmGiveBack(tid, text); }   // the proxy answers 502 with {error}
   pmHideThinking();
   const msg = { who: 'bot', text: out.reply || '(no reply)', trace: out.trace || [], cards: out.cards || [] };
   const stillHere = pmCurrent === tid;
   if (stillHere) {
+    pmSupersede(msg.cards);
     pmMessages.push(msg);
     pmRenderTrace(msg.trace);   // tool + collapsible result bubbles
     pmReplyBubble(msg, true);   // typewriter reveal of the reply
@@ -13132,7 +13327,8 @@ async function pmSend(text) {
   // feed. The threads refresh below bumps this thread's msg count, and the
   // stale-check in pmApplyThreads repaints it when you come back.
   try { pmApplyThreads(await pmApi('/api/threads')); } catch (e) {}   // refresh tab titles + counts (bar only)
-  if (currentView() === 'pm') box.focus();
+  const ae = document.activeElement;               // never out of a card's answer box or another field
+  if (currentView() === 'pm' && !isTouch && (!ae || ae === document.body)) box.focus();
 }
 // ── 🎙 Voice PM — talk to the fleet PM out loud (OpenAI gpt-realtime, WebRTC).
 //    The controller mints an ephemeral secret (POST /pm/api/voice/token — the

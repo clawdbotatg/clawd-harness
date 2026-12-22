@@ -49,8 +49,11 @@ let token = '';
 try { token = readFileSync(join(ROOT, '.clawd-harness.token'), 'utf8').trim(); } catch {}
 const url = `http://127.0.0.1:${PORT}/?t=${token}#/p/self`;
 
-const browser = await chromium.launch({ executablePath: exec });
-let failed = false;
+// (a fulfilled document counts as a public page; without this flag its WS to 127.0.0.1
+// is blocked, no tabs arrive and the whole probe skips)
+const browser = await chromium.launch({ executablePath: exec, args: ['--disable-features=LocalNetworkAccessChecks'] });
+let failed = false, skipped = false;
+const skip = m => { console.log('SKIP: ' + m); skipped = true; };
 const fail = m => { console.error('FAIL: ' + m); failed = true; };
 const pass = m => console.log('PASS: ' + m);
 const check = (name, ok, detail) => ok ? pass(name) : fail(name + (detail ? ' — ' + detail : ''));
@@ -88,7 +91,7 @@ const storm = (page, n = 6) => page.evaluate(n => { for (let i = 0; i < n; i++) 
 // ───────────── desktop ─────────────
 const page = await open({ viewport: { width: 1200, height: 800 } });
 const before = await tabCids(page);
-if (before.length < 2) { console.log('SKIP: fewer than two tabs on this harness'); await browser.close(); process.exit(0); }
+if (before.length < 2) { console.log('SKIP: fewer than two tabs on this harness'); await browser.close(); process.exit(77); }   // 77 = checkall's SKIP
 
 // ---- 1: a repaint keeps every node ----
 const kept = await page.evaluate(() => {
@@ -127,7 +130,7 @@ const retitled = await page.evaluate(cid => {
   s.tab = was.tab; s.title = was.title; renderSessionBar();
   return out;
 }, target);
-if (retitled.skip) console.log('SKIP: title check (session not on this machine\'s list)');
+if (retitled.skip) skip('title check (session not on this machine\'s list)');
 else check('a new title is written into the same node', retitled.same && retitled.text.includes('tabtapprobe-retitled'), JSON.stringify(retitled));
 
 // ---- 5 + 6: reorder moves nodes; a departed session loses only its own tab ----
@@ -164,7 +167,7 @@ check('…and the other tabs keep their nodes', moved.restKept && moved.restored
 await page.evaluate(() => { window.__opened = []; window.openSession = cid => { window.__opened.push(cid); }; });
 const rstorm = (n = 6) => page.evaluate(n => { for (let i = 0; i < n; i++) renderSessions(); }, n);
 const cardCids = await page.evaluate(() => [...document.querySelectorAll('#sessions > .scard')].map(c => c.dataset.cid));
-if (cardCids.length < 1) console.log('SKIP: no session cards on this rung');
+if (cardCids.length < 1) skip('no session cards on this rung');
 else {
   const keptC = await page.evaluate(() => {
     const grab = () => [...document.querySelectorAll('#sessions > .scard, #sessions .sclose, #newSession, #sessions .menutitle')];
@@ -208,7 +211,7 @@ else {
     out.cleared = !document.querySelector(`#sessions > .scard[data-cid="${cid}"] .sblock`) || !!was.blocked_on;
     return out;
   }, cc);
-  if (live.skip) console.log('SKIP: live-change check (session not on this machine\'s list)');
+  if (live.skip) skip('live-change check (session not on this machine\'s list)');
   else {
     check('rung: a live change is written into the same card', live.same && /TabTapTool/.test(live.meta) && /probe question/.test(live.blk), JSON.stringify(live));
     check('rung: the card keeps its line order (…, needs-you, meta, ✕)', /sblock,smeta,sclose$/.test(live.order), live.order);
@@ -281,7 +284,7 @@ await page.context().close();
 // ───────────── touch ─────────────
 const phone = await open({ viewport: { width: 430, height: 860 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 const ptabs = await tabCids(phone);
-if (ptabs.length < 1) console.log('SKIP: no tabs on the phone-shaped page');
+if (ptabs.length < 1) skip('no tabs on the phone-shaped page');
 else {
   const pt = ptabs[0];
   await phone.evaluate(cid => document.querySelector(`#sessionbar .stab[data-cid="${cid}"]`).scrollIntoView({ inline: 'center' }), pt);
@@ -301,5 +304,5 @@ else {
 }
 
 await browser.close();
-console.log(failed ? 'tabtapprobe: FAIL' : 'tabtapprobe: all green');
-process.exit(failed ? 1 : 0);
+console.log(failed ? 'tabtapprobe: FAIL' : skipped ? 'tabtapprobe: green, with skipped checks' : 'tabtapprobe: all green');
+process.exit(failed ? 1 : skipped ? 77 : 0);

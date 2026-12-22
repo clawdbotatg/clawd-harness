@@ -138,3 +138,4 @@ console.log(bad ? 'FAILED' : 'PASS — settings page opens, lists notifications,
 await page.screenshot({ path: join(HERE, 'navprobe.png') });
 console.log('screenshot -> tools/navprobe.png');
 await browser.close();
+process.exit(bad ? 1 : 0);

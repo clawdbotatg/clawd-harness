@@ -66,7 +66,7 @@ await page.waitForTimeout(2000);
 
 const tabs = () => page.evaluate(() => [...document.querySelectorAll('#sessionbar .stab')].map(t => t.title));
 const before = await tabs();
-if (!before.length) { console.log('SKIP: no tabs on this harness to drag'); await browser.close(); process.exit(0); }
+if (!before.length) { console.log('SKIP: no tabs on this harness to drag'); await browser.close(); process.exit(77); }   // 77 = checkall's SKIP
 
 // NEVER let a real wrap/wrapCancel reach the server: capture every frame instead.
 await page.evaluate(() => {
@@ -90,6 +90,9 @@ async function drag(srcSel, dstSel) {
   await page.waitForTimeout(300);
 }
 
+// sessions already on an island (a real harness may have some) — never counted against the drag
+const outBefore = await page.evaluate(() => [...document.querySelectorAll('#outbound .bchip')].map(n => n.dataset.cid));
+
 // ---- 1: placement — inside the title cluster, right after the breadcrumb ----
 const g = await page.evaluate(() => {
   const r = id => document.getElementById(id).getBoundingClientRect();
@@ -97,8 +100,8 @@ const g = await page.evaluate(() => {
   return { out: r('outbound'), meta: r('meta'), island: r('island'),
            inLeft: o.parentElement.id === 'hleft', empty: o.classList.contains('empty') };
 });
-if (g.inLeft && g.empty && g.out.left >= g.meta.right - 1 && g.out.right <= g.island.left + 1)
-  pass('outbound island sits right after the title + breadcrumb, empty');
+if (g.inLeft && g.empty === !outBefore.length && g.out.left >= g.meta.right - 1 && g.out.right <= g.island.left + 1)
+  pass('outbound island sits right after the title + breadcrumb');
 else fail('outbound placement ' + JSON.stringify(g));
 
 // ---- 2: drag a tab onto it → 📑 wrap frame, tab leaves the strip, chip appears ----
@@ -108,35 +111,38 @@ const s2 = await page.evaluate(() => ({
   sent: window.__sent.map(f => ({ type: f.type, cid: f.cid, text: (f.text || '').slice(0, 20) })),
   chips: [...document.querySelectorAll('#outbound .bchip')].map(n => ({ cid: n.dataset.cid, text: n.textContent })),
   tabs: document.querySelectorAll('#sessionbar .stab').length,
-  burner: document.querySelectorAll('#island .bchip').length,
+  parked: [...document.querySelectorAll('#island .bchip')].map(n => n.dataset.cid),
 }));
 console.log('DRAG-UP', JSON.stringify(s2));
 const w = s2.sent.find(f => f.type === 'wrap');
 if (w && w.cid === cid && w.text.startsWith("We're wrapping")) pass('drop sends the 📑 wrap frame (arm + prompt) for that cid');
 else fail('no wrap frame for ' + cid);
-if (s2.chips.length === 1 && s2.chips[0].cid === cid) pass('the session shows on the outbound island');
+const mine = s2.chips.find(c => c.cid === cid);
+if (mine && s2.chips.length === outBefore.length + 1) pass('the session shows on the outbound island');
 else fail('outbound chips: ' + JSON.stringify(s2.chips));
 if (s2.tabs === before.length - 1) pass('the tab left the strip'); else fail(`strip has ${s2.tabs} tabs, expected ${before.length - 1}`);
-if (s2.chips[0] && [...new Intl.Segmenter().segment(s2.chips[0].text)].length <= 3) pass(`chip is emoji only ("${s2.chips[0].text}")`);
+if (mine && [...new Intl.Segmenter().segment(mine.text)].length <= 3) pass(`chip is emoji only ("${mine.text}")`);
 else fail('chip shows more than an emoji');
-if (!s2.burner) pass('not on the back burner too'); else fail('also on the 🍳 island');
+if (!s2.parked.includes(cid)) pass('not on the back burner too'); else fail('also on the 🍳 island');
 
 // ---- 3 + 4: repaint keeps the node; click opens ----
-const s3 = await page.evaluate(() => {
-  const n = document.querySelector('#outbound .bchip');
+const chipSel = `#outbound .bchip[data-cid="${cid}"]`;
+const s3 = await page.evaluate(sel => {
+  const n = document.querySelector(sel);
+  if (!n) return { same: false, got: null };
   renderSessionBar();
-  const same = document.querySelector('#outbound .bchip') === n;
+  const same = document.querySelector(sel) === n;
   const orig = window.focusSession; let got = null;
   window.focusSession = s => { got = s.cid; };
   try { n.click(); } finally { window.focusSession = orig; }
   return { same, got };
-});
+}, chipSel);
 if (s3.same) pass('a repaint keeps the chip node'); else fail('a repaint rebuilt the chip');
 if (s3.got === cid) pass('clicking the chip opens its session'); else fail('chip click opened ' + s3.got);
 
 // ---- 5: drag it back → wrapCancel, a tab again (with ONE tab the strip is
 // hidden by now; the drag must open it as a drop zone — 2026-11-14) ----
-await drag('#outbound .bchip', '#sessionbar');
+await drag(chipSel, '#sessionbar');
 const s5 = await page.evaluate(() => ({
   sent: window.__sent.map(f => f.type + ':' + f.cid),
   chips: document.querySelectorAll('#outbound .bchip').length,
@@ -144,7 +150,7 @@ const s5 = await page.evaluate(() => ({
 }));
 console.log('DRAG-BACK', JSON.stringify(s5));
 if (s5.sent.includes('wrapCancel:' + cid)) pass('drag back sends wrapCancel'); else fail('no wrapCancel frame');
-if (!s5.chips && s5.tabs === before.length) pass('drag back makes it a tab again');
+if (s5.chips === outBefore.length && s5.tabs === before.length) pass('drag back makes it a tab again');
 else fail('drag back did not restore the tab');
 
 // ---- 6: server truth — a wrapArmed session is outbound with no local hint, and

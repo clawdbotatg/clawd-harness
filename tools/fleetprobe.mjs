@@ -295,6 +295,73 @@ await page.waitForTimeout(300);
 lists = await page.evaluate(() => window.__lists);
 check('a machine coming back online lists only itself', lists.join() === 'clawd-head', JSON.stringify(lists));
 
+// -- 7. 🧠 accounts frames repaint the open page, they don't rebuild it ----------
+const acct = (org, at, headroom) => ({ name: org, active: org === 'orga', status: 'ready', orgUuid: org, orgName: org, email: org + '@x', headroom, checkedAt: at, windows: [{ label: '7d', used: 100 - headroom }] });
+const accounts = (id, at, h) => page.evaluate(([id, list]) => handleMachineJson(id, { type: 'accounts', auto: false, active: 'orga', accounts: list }),
+  [id, [acct('orga', at, h), acct('orgb', at, h)]]);
+const now = Math.floor(Date.now() / 1000);
+await page.evaluate(() => { document.querySelectorAll('#machinesmodal').forEach(e => { e.hidden = true; }); });
+await accounts('clawd-atg', now, 80); await accounts('clawd-head', now - 60, 70); await accounts('clawd-heart', now - 120, 60);
+await page.evaluate(() => openAccounts());
+const secs = () => page.evaluate(() => {
+  const all = [...document.querySelectorAll('#accountsbody > .amach-sec:not(.asum)')];
+  if (!window.__secs) window.__secs = all;
+  return { order: all.map(s => s.querySelector('.amach-hd').innerText.trim().split('\n')[0]),
+           same: all.length === window.__secs.length && all.every((s, i) => s === window.__secs[i]), text: document.getElementById('accountsbody').innerText };
+});
+const s0 = await secs();
+await accounts('clawd-heart', now + 5, 42);           // now the freshest reading: it used to jump to the top
+const s1 = await secs();
+check('an accounts frame keeps every machine section and its place', s1.same && s1.order.join() === s0.order.join(), JSON.stringify([s0.order, s1.order]));
+check('…while the numbers update', s1.text.includes('42%'));
+const useBox = await page.evaluate(() => {
+  const b = [...document.querySelectorAll('#accountsbody button.ause')].find(e => e.textContent === 'use this plan');
+  b.scrollIntoView({ block: 'center' });
+  const r = b.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+});
+await page.evaluate(() => { window.__uses = []; window.__send = window.hsendTo; window.hsendTo = (id, f) => { window.__uses.push([id, f.type, f.name]); return true; }; });
+await page.mouse.move(useBox.x, useBox.y);
+await page.mouse.down();
+await accounts('clawd-atg', now + 9, 79); await accounts('clawd-head', now + 10, 69);
+await page.mouse.up();
+await page.waitForTimeout(100);
+const uses = await page.evaluate(() => { window.hsendTo = window.__send; return window.__uses; });
+check('a click on "use this plan" that spans accounts frames still lands', JSON.stringify(uses) === '[["clawd-atg","accountUse","orgb"]]', JSON.stringify(uses));
+await page.evaluate(() => { accountsModal.hidden = true; });
+
+// -- 8. the needs-you bar takes its height from the terminal: refit when it flips --
+const refits = await page.evaluate(() => {
+  const real = [window.refitTTY, window.needsYouSessions];
+  let n = 0; window.refitTTY = () => { n++; };
+  const out = [];
+  const paint = items => { window.needsYouSessions = () => items; renderNeedsBar(); out.push(n); };
+  const it = { machine: 'clawd-atg', cid: 'zz1', title: 'one', ask: 'ok?', hash: '#/' };
+  paint([]); n = 0; out.length = 0;
+  paint([it]); paint([it]); paint([]); paint([]);
+  [window.refitTTY, window.needsYouSessions] = real;
+  return out;
+});
+check('showing and hiding the needs-you bar each refit the terminal once', refits.join() === '1,1,2,2', refits.join());
+
+// -- 9. a create/clone that could not be sent keeps what was typed ----------------
+const typed = await page.evaluate(() => {
+  ensureProjectChrome(); syncMachineSelect();
+  const click = t => [...document.querySelectorAll('#addProject button')].find(b => b.textContent.includes(t)).click();
+  const live = ws; ws = { readyState: 3, close() {} };
+  const out = [];
+  for (const m of ['', 'clawd-atg']) for (const t of ['create', 'clone URL']) {
+    projMachine = m; setProjectFilter('keep-me'); meta.textContent = ''; click(t);
+    out.push([projFilterInp.value, meta.textContent]);
+  }
+  ws = live; projMachine = ''; setProjectFilter('keep-me'); click('create');
+  out.push(projFilterInp.value);
+  return out;
+});
+check('with the socket down, create/clone keep the text and say so',
+      typed.slice(0, 4).every(([v, m]) => v === 'keep-me' && /not connected/.test(m)), JSON.stringify(typed));
+check('…and a create that was sent clears the box', typed[4] === '', JSON.stringify(typed[4]));
+
 check('no uncaught page errors', errors.length === 0, errors.join(' | '));
 
 const shot = join(HERE, 'fleetprobe.png');
