@@ -27,7 +27,7 @@ class ThreadingHTTPServer(ThreadingMixIn, TCPServer):
 
 
 def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
-                 prompt_brain=None, turn_lock=None, autopilot=None):
+                 prompt_brain=None, turn_lock=None, autopilot=None, voicenotes=None):
     # One turn at a time — shared with the autopilot when serve passes its
     # lock in, so event-driven turns and operator chats never interleave.
     chat_lock = turn_lock or threading.Lock()
@@ -146,6 +146,14 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
                 qs = self.path.split("?", 1)[1] if "?" in self.path else ""
                 tid = (parse_qs(qs).get("id") or [None])[0]
                 return self._send(200, router.thread_messages(tid))
+            if path in ("/api/notes", "/api/notes/one"):   # 🎙 voice notes (voicenotes.py)
+                if not voicenotes:
+                    return self._send(503, {"error": "voice notes unavailable"})
+                if path == "/api/notes":
+                    return self._send(200, voicenotes.list())
+                qs = self.path.split("?", 1)[1] if "?" in self.path else ""
+                body, code = voicenotes.get((parse_qs(qs).get("id") or [""])[0])
+                return self._send(code, body)
             if path == "/api/voice/lore":
                 # One clawd-md knowledge-base page for the voice model's
                 # read_lore tool (?name=index lists pages). Bounded + sanitized
@@ -177,10 +185,23 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
             path = self.path.split("?")[0]
             n = int(self.headers.get("Content-Length", "0") or 0)
             raw = self.rfile.read(n) if n else b"{}"
+            if path == "/api/notes/add":     # 🎙 a recording, not JSON
+                if not voicenotes:
+                    return self._send(503, {"error": "voice notes unavailable"})
+                qs = self.path.split("?", 1)[1] if "?" in self.path else ""
+                body, code = voicenotes.add((parse_qs(qs).get("id") or [""])[0],
+                                            raw if n else b"", self.headers.get("Content-Type"))
+                return self._send(code, body)
             try:
                 data = json.loads(raw.decode() or "{}")
             except Exception:
                 return self._send(400, {"error": "bad json"})
+            if path == "/api/notes/act":
+                if not voicenotes or not isinstance(data, dict):
+                    return self._send(503 if not voicenotes else 400, {"error": "bad request"})
+                body, code = voicenotes.act(str(data.get("id") or ""), str(data.get("action") or ""),
+                                            str(data.get("key") or ""))
+                return self._send(code, body)
             if path == "/api/chat":
                 msg = (data.get("message") or "").strip()
                 if not msg:
@@ -291,11 +312,11 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
 
 def serve_with_router(router, verbs, guard, backend_getter, port, bind="127.0.0.1",
                       reactor=None, mcp=None, prompt_brain=None,
-                      turn_lock=None, autopilot=None):
+                      turn_lock=None, autopilot=None, voicenotes=None):
     srv = ThreadingHTTPServer((bind, port),
                               make_handler(router, verbs, guard, backend_getter,
                                            reactor, mcp, prompt_brain,
-                                           turn_lock, autopilot))
+                                           turn_lock, autopilot, voicenotes))
     print(f"[controller] chat UI on http://{bind}:{port}  ·  debug http://{bind}:{port}/debug  "
           f"(backend={backend_getter()}, autonomy={guard.autonomy})", flush=True)
     srv.serve_forever()

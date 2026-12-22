@@ -19,6 +19,7 @@ STATE = {
     "FLEET_ROSTER_FILE": "roster.json",
     "FLEET_TODOS_FILE": "todos.json",
     "FLEET_TODO_BRIDGE_FILE": "todo-bridge.token",
+    "FLEET_VOICE_TOKEN_FILE": "voice.token",
     "FLEET_SESSIONS_FILE": "sessions.json",
     "FLEET_SKILLS_DIR": "skills",
     "FLEET_DOCS_DIR": "docs",

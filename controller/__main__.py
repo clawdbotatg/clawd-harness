@@ -332,11 +332,16 @@ def main(argv):
                 # budget — and pinging here too would double-notify.
         reactor.on_event(on_event)
 
+        # 🎙 the phone's one-button voice notes → a new session in the right project
+        from .voicenotes import VoiceNotes
+        voicenotes = VoiceNotes(verbs, notify=(tg.notify if tg else None))
+
         chat_server.serve_with_router(router, verbs, guard,
                                       lambda: brain.label, config.CHAT_PORT,
                                       reactor=reactor, mcp=debug_mcp,
                                       prompt_brain=prompt_brain,
-                                      turn_lock=turn_lock, autopilot=autopilot)
+                                      turn_lock=turn_lock, autopilot=autopilot,
+                                      voicenotes=voicenotes)
         return 0
 
     print(__doc__)

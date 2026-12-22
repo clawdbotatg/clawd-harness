@@ -280,6 +280,21 @@ _todos_lock = threading.Lock()
 TODO_BRIDGE_FILE = Path(os.environ.get("FLEET_TODO_BRIDGE_FILE") or (HERE / ".clawd-fleet.todo-bridge.token"))
 
 
+# 🎙 voice notes: the phone app's own credential. It can add a note, read notes
+# and answer "which project?" — nothing else on the relay. Provisioned by hand
+# (it also goes into the app build), so no file = no route.
+VOICE_TOKEN_FILE = Path(os.environ.get("FLEET_VOICE_TOKEN_FILE") or (HERE / ".clawd-fleet.voice.token"))
+VOICE_ROUTES = {("POST", "/voice/note"): "/api/notes/add", ("GET", "/voice/note"): "/api/notes/one",
+                ("GET", "/voice/notes"): "/api/notes", ("POST", "/voice/act"): "/api/notes/act"}
+
+
+def _voice_token():
+    try:
+        return VOICE_TOKEN_FILE.read_text().strip()
+    except OSError:
+        return ""
+
+
 def _todo_bridge_token():
     env = os.environ.get("FLEET_TODO_BRIDGE_TOKEN")
     if env:
@@ -593,6 +608,7 @@ DOCS_CREDENTIALS = docs_store.Credentials(
     os.environ.get("FLEET_DOCS_CREDENTIALS_FILE") or (HERE / ".clawd-fleet.docs.credentials.json"))
 DOCS_RATE = docs_store.RateLimit()
 DOCS_GLOBAL_RATE = docs_store.RateLimit(rate=20, burst=60)
+VOICE_RATE = docs_store.RateLimit(rate=4, burst=60)
 DOCS_SLOTS = threading.BoundedSemaphore(8)
 
 
@@ -1678,9 +1694,30 @@ class Handler(BaseHTTPRequestHandler):
         if not self._pm_session_ok():
             self._refuse_body()
             return self._send_json({"error": "unauthorized — unlock with your passkey first"}, 401)
+        sub = self.path[len("/pm"):] or "/"
+        return self._to_controller(method, sub, 300)
+
+    def _voice(self, method, path):
+        """🎙 /voice/* → the controller's voice notes (controller/voicenotes.py).
+        Bearer token, never in the URL."""
+        tok = _voice_token()
+        auth = self.headers.get("Authorization", "")
+        sub = VOICE_ROUTES.get((method, path))
+        if not tok or not sub:
+            self._refuse_body()
+            return self._send_json({"error": "not found"}, 404)
+        if not _token_ok(auth, "Bearer " + tok):
+            self._refuse_body()
+            return self._send_json({"error": "denied"}, 403)
+        if not VOICE_RATE.allow("voice"):
+            self._refuse_body()
+            return self._send_json({"error": "slow down"}, 429)
+        query = self.path.partition("?")[2]
+        return self._to_controller(method, sub + ("?" + query if query else ""), 60)
+
+    def _to_controller(self, method, sub, timeout):
         import urllib.error
         import urllib.request
-        sub = self.path[len("/pm"):] or "/"
         url = f"http://127.0.0.1:{CONTROLLER_PORT}{sub}"
         headers, body = {}, None
         if method == "POST":
@@ -1695,7 +1732,7 @@ class Handler(BaseHTTPRequestHandler):
                 headers["Content-Type"] = ct
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 data, ctype, code = r.read(), r.headers.get("Content-Type", "application/octet-stream"), r.status
         except urllib.error.HTTPError as e:
             data, ctype, code = e.read(), e.headers.get("Content-Type", "application/json"), e.code
@@ -1864,6 +1901,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._docs_request("GET", path, q)
         if path == "/stt/words":
             return self._stt_words("GET", q)
+        if path.startswith("/voice/"):
+            return self._voice("GET", path)
         if path == "/todo/bridge":
             return self._todo_bridge("GET", q)
         if path != "/ws":
@@ -1948,6 +1987,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._docs_request("POST", path, q)
         if path == "/stt/words":
             return self._stt_words("POST", q)
+        if path.startswith("/voice/"):
+            return self._voice("POST", path)
         if path == "/todo/agent":
             return self._todo_agent(q)
         if path == "/todo/bridge":

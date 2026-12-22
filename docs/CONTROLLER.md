@@ -441,6 +441,23 @@ step 8**.
 
 ---
 
+## 🎙 Voice notes: one button → a session in the right project (2026-12-22)
+
+The phone's Action Button records (clawd-dictate `ios/Harness/Voice`), then
+uploads to the relay: `POST /voice/note?id=<uuid>` (audio, or `text/plain`),
+`GET /voice/note?id=`, `GET /voice/notes`, `POST /voice/act`
+`{id, action: pick|drop|retry|seen, key}`. Bearer token from
+`fleet/.clawd-fleet.voice.token` (no file = no route); it opens nothing else.
+
+`controller/voicenotes.py` saves the recording, transcribes it with Deepgram
+(`DEEPGRAM_API_KEY` in `.env.controller`), picks the project with one tool-less
+`claude -p` call (`CONTROLLER_VOICE_NOTE_MODEL`, default Sonnet), then spawns a
+session with the text. Unsure → status `ask`, nothing starts until he picks.
+Picking another project for a started note moves it: new session, old one closed.
+A result the phone doesn't show within a minute goes to Telegram. Notes live in
+`~/.clawd-controller/voice-notes`. Tests: `python3 -m controller.test_voicenotes`,
+`fleet/test_voice_note.py`.
+
 ## Voice front-end — talk to the PM (2026-08-16)
 
 The PM tab's **🎙 talk** button opens a live voice conversation with the fleet
