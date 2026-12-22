@@ -6,35 +6,40 @@ roster discovery, ping both, exec on one, exec on all (@*). Asserts the
 replies routed back correctly. Exits non-zero on failure.
 """
 import json
-import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from pathlib import Path
 
 import fleet_ws
+import testenv
 
-HERE = Path(__file__).resolve().parent
-PORT = "8797"            # dedicated test port (8799 is the controller chat default)
+PORT = testenv.free_port()
 MOBILE_TOKEN = "mobile-smoketoken"   # split tokens — exercise the auth model
 WORKER_TOKEN = "worker-smoketoken"
 RELAY = f"ws://127.0.0.1:{PORT}"
-ENV = {**os.environ, "FLEET_PORT": PORT,
-       "FLEET_MOBILE_TOKEN": MOBILE_TOKEN, "FLEET_WORKER_TOKEN": WORKER_TOKEN,
-       "FLEET_WORKER_ALLOW": "alpha,beta",   # gamma below is intentionally not listed
-       "FLEET_REQUIRE_PASSKEY": "0",  # routing smokes: 2nd factor off
-       "FLEET_RELAY": RELAY, "FLEET_BIND": "127.0.0.1",
-       "FLEET_E2E_REQUIRE": "0",  # diagnostic suite: exec only exists on non-E2E workers
-       "FLEET_ALLOW_EXEC": "1",
-       "FLEET_SELF_RESTART": "0"}   # a real fleet.env here must not re-exec the test workers at production   # this suite exercises the exec diagnostic
+TMP = tempfile.mkdtemp(prefix="clawd-fleet-smoke-")
+CODE = testenv.copy_code(TMP)
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_MOBILE_TOKEN=MOBILE_TOKEN, FLEET_WORKER_TOKEN=WORKER_TOKEN,
+    FLEET_WORKER_ALLOW="alpha,beta",   # gamma below is intentionally not listed
+    FLEET_REQUIRE_PASSKEY="0",  # routing smokes: 2nd factor off
+    FLEET_RELAY=RELAY,
+    FLEET_E2E_REQUIRE="0",  # diagnostic suite: exec only exists on non-E2E workers
+    FLEET_ALLOW_EXEC="1",   # this suite exercises the exec diagnostic
+)
+# no harness here: without these a worker finds this box's real one (:8787)
+NO_HARNESS = ["--harness", "ws://127.0.0.1:1", "--harness-token", "x"]
 
 procs = []
 
 
 def spawn(args):
-    p = subprocess.Popen([sys.executable, *args], env=ENV, cwd=str(HERE),
+    p = subprocess.Popen([sys.executable, *args], env=ENV, cwd=CODE,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     procs.append(p)
     return p
@@ -44,16 +49,17 @@ def cleanup():
     for p in procs:
         try:
             p.send_signal(signal.SIGTERM)
+            p.wait(timeout=5)
         except Exception:
-            pass
+            p.kill()
+    shutil.rmtree(TMP, ignore_errors=True)
 
 
 def main():
-    spawn(["relay.py"])
-    time.sleep(1.0)
-    spawn(["worker.py", "--machine", "alpha", "--host", "alpha-host"])
-    spawn(["worker.py", "--machine", "beta", "--host", "beta-host"])
-    spawn(["worker.py", "--machine", "gamma", "--host", "gamma-host"])  # NOT allowlisted → must be rejected
+    testenv.wait_up(spawn(["relay.py"]), PORT)
+    spawn(["worker.py", "--machine", "alpha", "--host", "alpha-host", *NO_HARNESS])
+    spawn(["worker.py", "--machine", "beta", "--host", "beta-host", *NO_HARNESS])
+    spawn(["worker.py", "--machine", "gamma", "--host", "gamma-host", *NO_HARNESS])  # NOT allowlisted → must be rejected
     time.sleep(1.5)
 
     from urllib.parse import quote

@@ -21,7 +21,7 @@ page and `harness-todo` depend on:
 Run: python3 fleet/test_relay_todos.py
 """
 import json
-import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,33 +33,24 @@ from pathlib import Path
 from urllib.parse import quote
 
 import fleet_ws
+import testenv
 
 HERE = Path(__file__).resolve().parent
-PORT = "8813"
+PORT = testenv.free_port()
 RELAY = f"ws://127.0.0.1:{PORT}"
 HTTP = f"http://127.0.0.1:{PORT}"
 TOKEN = "todos-test-token"
 WTOKEN = "todos-test-worker"
-TMP = Path(tempfile.gettempdir())
-PREFS = TMP / "clawd-fleet-test-todos.prefs.json"
-TODOS = TMP / "clawd-fleet-test-todos.todos.json"
-BRIDGE = TMP / "clawd-fleet-test-todos.bridge.token"
+TMP = Path(tempfile.mkdtemp(prefix="clawd-fleet-todos-"))
+TODOS = TMP / "todos.json"
+BRIDGE = TMP / "todo-bridge.token"
 
-ENV = {
-    **os.environ,
-    "FLEET_PORT": PORT,
-    "FLEET_BIND": "127.0.0.1",
-    "FLEET_MOBILE_TOKEN": TOKEN,
-    "FLEET_WORKER_TOKEN": WTOKEN,
-    "FLEET_REQUIRE_PASSKEY": "0",
-    "FLEET_PREFS_FILE": str(PREFS),
-    "FLEET_TODOS_FILE": str(TODOS),
-    "FLEET_TODO_BRIDGE_FILE": str(BRIDGE),
-    "FLEET_SESSIONS_FILE": str(TMP / "clawd-fleet-test-todos.sessions.json"),
-    "FLEET_PUSH_SUBS_FILE": str(TMP / "clawd-fleet-test-todos.push.json"),
-    "FLEET_DOCS_DIR": str(TMP / "clawd-fleet-test-todos.docs"),
-    "FLEET_ROSTER_FILE": str(TMP / "clawd-fleet-test-todos.roster.json"),
-}
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_MOBILE_TOKEN=TOKEN,
+    FLEET_WORKER_TOKEN=WTOKEN,
+    FLEET_REQUIRE_PASSKEY="0",
+)
 FAILS = []
 
 
@@ -133,11 +124,9 @@ def bridge(token, body=None):
 
 
 def main():
-    for f in (PREFS, TODOS, BRIDGE):
-        f.unlink(missing_ok=True)
     proc = subprocess.Popen([sys.executable, "relay.py"], env=ENV, cwd=str(HERE),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     try:
         a_sock, a_send, a_in = dial()
         b_sock, b_send, b_in = dial()
@@ -240,6 +229,7 @@ def main():
             proc.wait(timeout=3)
         except Exception:
             proc.kill()
+        shutil.rmtree(TMP, ignore_errors=True)
     print("\nOK" if not FAILS else f"\nFAILED: {FAILS}")
     return 1 if FAILS else 0
 

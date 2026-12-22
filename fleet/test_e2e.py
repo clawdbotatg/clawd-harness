@@ -20,6 +20,13 @@ import worker as workermod
 RP_ID = "h.atg.link"
 ORIGIN = "https://h.atg.link"
 FAILED = []
+# Computed from the formulas in E2E-PROTOCOL §5 with another HKDF (pyca's), not
+# with e2e.py. Changing these means changing the wire format: bump PROTO.
+KAT = {
+    "k_m2w": "39a04ddf 13646f64 22339899 8f492094 2ba5ac0b 3f29c06f df15d5aa a8f0f94c",
+    "k_w2m": "512fd597 dc029bf7 9ca73b2b aee34d1d f16ce849 7444779b a319e541 24e5488e",
+    "webauthn_challenge": "7ae03dd9 1c1f5a33 9562dff2 3576346f da0b7798 a6f18f1a 4b32b82c eff2001e",
+}
 
 
 def check(name, cond):
@@ -63,15 +70,13 @@ def make_worker_verifier(passkey):
 
 
 def run_handshake(idp, pk, verify, mid="austin-laptop", seen=None,
-                  assertion_for=None, tamper_shello=None):
-    """Drive a full handshake; assertion_for/tamper_shello hook the attacks."""
+                  assertion_for=None):
+    """Drive a full handshake; assertion_for hooks the attacks."""
     seen = seen if seen is not None else set()
     W = e2e.WorkerHandshake(idp, mid, verify, seen)
     C = e2e.ClientHandshake(mid, e2e.pub_raw(idp.public_key()), lambda ch: None)
     hello = C.client_hello()
     sh = W.server_hello(hello)
-    if tamper_shello:
-        sh = tamper_shello(sh)
     # client verifies worker sig + derives keys; we inject the assertion ourselves
     epk_w = e2e.b64u_dec(sh["epk_w"]); n_w = e2e.b64u_dec(sh["n_w"])
     ik_w = e2e.b64u_dec(sh["ik_w"]); sig = e2e.b64u_dec(sh["sig_w"])
@@ -117,20 +122,19 @@ def main():
     print("authentication failures:")
     check("wrong-challenge assertion rejected",
           _raises(lambda: run_handshake(idp, pk, verify,
-                  assertion_for=lambda ch: pk.assertion(os.urandom(32)))))
+                  assertion_for=lambda ch: pk.assertion(os.urandom(32))), "passkey"))
     check("assertion without user-verification (no biometric) rejected",
           _raises(lambda: run_handshake(idp, pk, verify,
-                  assertion_for=lambda ch: pk.assertion(ch, uv=False))))
+                  assertion_for=lambda ch: pk.assertion(ch, uv=False)), "passkey"))
     check("non-incrementing sign-count (cloned authenticator) rejected",
           _raises(lambda: run_handshake(idp, pk, verify,
-                  assertion_for=lambda ch: pk.assertion(ch, count=1))))   # count stuck at 1
+                  assertion_for=lambda ch: pk.assertion(ch, count=1)), "passkey"))   # count stuck at 1
     check("tampered ServerHello (worker sig) aborts the client",
-          _raises(lambda: run_handshake(idp, pk, verify,
-                  tamper_shello=lambda sh: dict(sh, epk_w=e2e.b64u(b"\x04" + os.urandom(64))))))
+          _raises(lambda: tampered_shello(idp, verify), "worker-sig"))
     check("wrong worker identity (pin mismatch) aborts the client",
-          _raises(lambda: _pin_attack(pk, verify)))
+          _raises(lambda: _pin_attack(pk, verify), "pin"))
     check("downgraded proto rejected by worker",
-          _raises(lambda: _downgrade(idp, pk, verify)))
+          _raises(lambda: _downgrade(idp, pk, verify), "proto"))
 
     print("curve / encoding validation:")
     check("off-curve public point rejected by load_pub",
@@ -144,9 +148,22 @@ def main():
 
     print("session expiry:")
     csess2, wsess2 = run_handshake(idp, pk, verify)
-    future = wsess2.established + e2e.MAX_TTL + 1
     rec2 = csess2.seal(e2e.KIND_JSON, b"late")
-    check("record past the hard TTL rejected", _raises(lambda: wsess2.open(rec2, now=future)))
+    idle = wsess2.idle_deadline
+    check("record past the idle TTL rejected",
+          _raises(lambda: wsess2.open(rec2, now=idle + 1), "expired"))
+    # active until the very end: only the hard limit can refuse this one
+    hard = wsess2.established + e2e.MAX_TTL
+    wsess2.idle_deadline = hard + e2e.IDLE_TTL
+    check("record past the hard TTL rejected, however active the session",
+          _raises(lambda: wsess2.open(rec2, now=hard + 1), "expired"))
+    check("…and accepted just before it", wsess2.open(rec2, now=hard - 1)[1] == b"late")
+
+    print("known-answer vector (E2E-PROTOCOL §9):")
+    ks = e2e.key_schedule(bytes(range(32)), "austin-laptop", b"\x04" + b"\x11" * 64, b"\x22" * 32,
+                          b"\x04" + b"\x33" * 64, b"\x44" * 32, b"\x04" + b"\x55" * 64)
+    for name, want in KAT.items():
+        check(name, ks[name] == bytes.fromhex(want))
 
     if FAILED:
         print("\nFAILURES:", FAILED)
@@ -154,11 +171,26 @@ def main():
     print("\nPASSED: fleet-e2e/1 handshake + records + passkey checks all hold")
 
 
-def _raises(fn):
+def _raises(fn, why=None):
+    """True iff fn raises; with `why`, only that E2EError counts, so another
+    check failing first can't stand in for the one under test."""
     try:
         fn(); return False
-    except Exception:
-        return True
+    except Exception as e:
+        return why is None or (isinstance(e, e2e.E2EError) and str(e) == why)
+
+
+def fresh_point():
+    """A valid P-256 public point. Random bytes are off the curve and fail in ECDH."""
+    return e2e.pub_raw(e2e.gen_ec().public_key())
+
+
+def tampered_shello(idp, verify, mid="austin-laptop"):
+    """The relay swaps the worker's ephemeral for its own; the pinned client must
+    refuse on the signature."""
+    W = e2e.WorkerHandshake(idp, mid, verify, set())
+    C = e2e.ClientHandshake(mid, e2e.pub_raw(idp.public_key()), lambda ch: None)
+    C.client_auth(dict(W.server_hello(C.client_hello()), epk_w=e2e.b64u(fresh_point())))
 
 
 def _pin_attack(pk, verify):
@@ -173,7 +205,7 @@ def _pin_attack(pk, verify):
 def _downgrade(idp, pk, verify):
     mid = "austin-laptop"
     W = e2e.WorkerHandshake(idp, mid, verify, set())
-    W.server_hello({"epk_m": e2e.b64u(b"\x04" + os.urandom(64)),
+    W.server_hello({"epk_m": e2e.b64u(fresh_point()),
                     "n_m": e2e.b64u(os.urandom(32)), "proto": "fleet-e2e/2"})  # raises proto
 
 

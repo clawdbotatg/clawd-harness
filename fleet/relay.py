@@ -23,7 +23,7 @@ Protocol (all JSON text frames):
         # plaintext aggregate counts (no titles/content) + best-effort system
         # stats (CPU/RAM/disk/GPU) — for the at-a-glance roster load
   mobile→relay:
-    (handshake via query: ?role=mobile&t=<token>)
+    (handshake via query: ?role=mobile; &t=<token> too unless FLEET_PASSKEY_ONLY)
     {type:"list"}                               # ask for the machine roster
     {type:"ping", id:N}                         # app-level liveness probe (answered pre-auth)
     {type:"prefs", inactive:[<machineId>,…]}    # set the "switched off" machines (shared across devices)
@@ -44,9 +44,10 @@ length-prefixed with a routing id so no JSON envelope is needed (roadmap #2):
     worker→relay:  [1 byte L][mobileId ascii (L)][PTY bytes…]   → routed to that mobile
     relay→mobile:  [1 byte L][machineId ascii (L)][PTY bytes…]  ← tagged with the source
 
-Auth: a shared token in `?t=` (FLEET_TOKEN env, or .clawd-fleet.token, else a
-dev default with a loud warning). Good enough for a prototype; harden before
-exposing publicly.
+Auth: workers present the worker token in `?t=`; a mobile proves a passkey after
+it connects (and with FLEET_PASSKEY_ONLY unset, a mobile token in `?t=` first).
+An unset token falls back to a dev default with a loud warning. See
+docs/fleet/DEPLOY.md → Auth.
 
 Run:  python3 relay.py            # binds 0.0.0.0:8788
 """
@@ -216,19 +217,33 @@ def vapid_public_key():
         return ""
 
 
+def push_sub_ok(sub):
+    """A subscription a worker can POST to. A malformed endpoint makes the
+    worker's send raise, and every phone after it in the list goes unrung."""
+    try:
+        u = urlparse(sub["endpoint"])
+        return u.scheme == "https" and bool(u.hostname)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
 def load_push_subs():
     try:
-        return json.loads(PUSH_SUBS_FILE.read_text())
+        return [s for s in json.loads(PUSH_SUBS_FILE.read_text()) if push_sub_ok(s)]
     except Exception:
         return []
 
 
-def save_push_subs(subs):
+def save_push_subs(snapshot):
+    # same stance as save_prefs: atomic + 0600 (a torn file loads as no alerts)
     with _push_lock:
         try:
-            PUSH_SUBS_FILE.write_text(json.dumps(subs))
-        except Exception:
-            pass
+            tmp = PUSH_SUBS_FILE.with_name(PUSH_SUBS_FILE.name + f".tmp{os.getpid()}")
+            tmp.write_text(json.dumps(snapshot()))
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, PUSH_SUBS_FILE)
+        except OSError as e:
+            print(f"[relay] push subscriptions SAVE FAILED ({e})", flush=True)
 
 
 # ── fleet prefs (the "active machines" set) ─────────────────────────────────
@@ -369,14 +384,16 @@ def load_prefs():
         return {"inactive": [], "irons": []}
 
 
-def save_prefs(prefs):
+def save_prefs(snapshot):
+    # `snapshot` is a callable, run under the save lock (the todos + push saves
+    # too): of two overlapping writes, the last one to disk has the newest state.
     # tmp + os.replace + 0600, same as the sessions file ten lines up: a crash
     # mid-write must never leave a truncated file (see load_prefs), and iron
     # titles/repo keys are user data on a shared box — no default-perm copies.
     with _prefs_lock:
         try:
             tmp = PREFS_FILE.with_name(PREFS_FILE.name + f".tmp{os.getpid()}")
-            tmp.write_text(json.dumps(prefs))
+            tmp.write_text(json.dumps(snapshot()))
             os.chmod(tmp, 0o600)
             os.replace(tmp, PREFS_FILE)
         except OSError as e:
@@ -395,11 +412,11 @@ def load_todos():
         return {}
 
 
-def save_todos(todos):
+def save_todos(snapshot):
     with _todos_lock:
         try:
             tmp = TODOS_FILE.with_name(TODOS_FILE.name + f".tmp{os.getpid()}")
-            tmp.write_text(json.dumps(todos))
+            tmp.write_text(json.dumps(snapshot()))
             os.chmod(tmp, 0o600)
             os.replace(tmp, TODOS_FILE)
         except OSError as e:
@@ -409,11 +426,11 @@ def save_todos(todos):
 # ── fleet skills library ─────────────────────────────────────────────────────
 # The PRIVATE distribution channel for skills that must never ride the public
 # repo (LAN device details, house automations). Canonical store: a gitignored
-# directory on this box, one subdir per skill (SKILL.md + helper files). Workers
-# pull it over these token-gated HTTP endpoints every few minutes and install
-# into ~/.claude/skills/ on their machine; `skillput` (share/bin) publishes from
-# anywhere in the fleet. Gated by the WORKER token — machines are the trust
-# domain; a phone never needs these endpoints. Secrets still don't belong in
+# directory on this box, one subdir per skill (SKILL.md + helper files). Nothing
+# installs it on machines: the 📚 picker attaches a skill to a message, and
+# `skillput` (share/bin) publishes from anywhere in the fleet. These HTTP
+# endpoints are gated by the WORKER token — machines are the trust domain; the
+# page reads the library over its own socket. Secrets still don't belong in
 # skill BODIES (reference a per-box env file instead) — the store is private,
 # but defense-in-depth is free. Deep doc: docs/fleet/SKILLS.md.
 SKILLS_DIR = Path(os.environ.get("FLEET_SKILLS_DIR") or (HERE / ".clawd-fleet.skills"))
@@ -441,7 +458,7 @@ def skill_desc(d):
 
 
 def _skill_rev(d):
-    """Content hash over the skill dir — the worker's did-it-change key."""
+    """Content hash over the skill dir (the manifest's `rev`)."""
     h = hashlib.sha256()
     for f in sorted(d.rglob("*")):
         if f.is_file():
@@ -925,6 +942,15 @@ class Relay:
                      "lastSeen": int(w.last_seen), "stats": w.stats}
                     for w in self.workers.values()]
 
+    # What the save_* functions call for the current state (under their own lock).
+    def _prefs_copy(self):
+        with self.lock:
+            return dict(self.prefs)
+
+    def _push_copy(self):
+        with self.lock:
+            return list(self.push_subs)
+
     # ── prefs (active machines) ─────────────────────────────────────────────
     # Always delivered BEFORE the first roster: the page starts its per-machine
     # E2E handshakes (and therefore its passkey prompts) off the `machines`
@@ -964,9 +990,8 @@ class Relay:
                 return False, "no such iron", None
             changed, msg, item = todo_store.apply_op(self.todos, iron, op, text=text, ref=ref,
                                                      ids=ids, key=key, via=via)
-            snapshot = {k: [dict(i) for i in v] for k, v in self.todos.items()}
         if changed:
-            save_todos(snapshot)
+            save_todos(lambda: self._todos_msg()["todos"])
             self.broadcast_todos()
         return changed, msg, item
 
@@ -1037,8 +1062,9 @@ class Relay:
         self.broadcast_roster()
         # Hand the worker the current push subscriptions so it can ring the phone
         # for its sessions (it caches them; new ones arrive via pushSub below).
-        if subs:
-            conn.send_json({"type": "pushSubs", "subs": subs})
+        # Empty too: a worker that was away when alerts went off still holds
+        # the old list.
+        conn.send_json({"type": "pushSubs", "subs": subs})
 
     def drop_worker(self, conn):
         with self.lock:
@@ -1196,8 +1222,9 @@ class Relay:
             # The user checked/unchecked a machine, or edited irons. Store the
             # whole field (last writer wins — it's one human on one account, not
             # a CRDT) and echo it to EVERY authed mobile including the sender:
-            # the sender treats the echo as the ack, so a write that never
-            # reaches disk never silently looks applied. Only fields PRESENT in
+            # the sender treats the echo as the ack. The echo means applied here,
+            # not on disk: a failed save is only logged (save_prefs) and the
+            # change is lost at the next relay restart. Only fields PRESENT in
             # the frame are overwritten — an irons-only write must not blow away
             # the machines deny-list (the client sends them separately).
             # A present-but-non-list field is a buggy client, not an empty
@@ -1218,20 +1245,18 @@ class Relay:
                     self.prefs["irons"] = clean_irons(frame.get("irons"))
                     parts.append(f"{len(self.prefs['irons'])} iron(s)")
                     pruned = self._todos_prune()
-                    todos_snap = {k: [dict(i) for i in v] for k, v in self.todos.items()}
-                snapshot = dict(self.prefs)
-            save_prefs(snapshot)
+            save_prefs(self._prefs_copy)
             self.broadcast_prefs()
             if pruned:
-                save_todos(todos_snap)
+                save_todos(lambda: self._todos_msg()["todos"])
                 self.broadcast_todos()
             print(f"[relay] prefs: {'; '.join(parts) or 'no-op write'}", flush=True)
             return
         if t == "todo":
             # ☑ one op on one iron's to-do list from the page (fleet mode). The
-            # snapshot broadcast is the ack — same stance as prefs: a write
-            # that never reached disk never silently looks applied. A refused
-            # op (unknown iron, empty text, full list) gets an `error` frame.
+            # snapshot broadcast is the ack — same stance as prefs: it means
+            # applied, and a failed save is only logged. A refused op (unknown
+            # iron, empty text, full list) gets an `error` frame.
             changed, msg, _ = self.todo_apply(
                 str(frame.get("iron") or ""), str(frame.get("op") or ""),
                 text=frame.get("text") or "", ref=str(frame.get("id") or ""),
@@ -1243,7 +1268,7 @@ class Relay:
         if t == "skillsLib":
             # 📚 picker (fleet mode): the library straight from the store — one
             # list, same on every device and machine. Bodies included: a tap
-            # pastes the skill text into a session.
+            # attaches the skill to the next message.
             mobile.send_json({"type": "skillsLib", "skills": skills_lib()})
             return
         if t == "skillsRm":
@@ -1258,20 +1283,21 @@ class Relay:
             # The phone enabled notifications: store its (opaque) Web Push
             # subscription and fan it out to every worker so they can ring it.
             # Dedupe by endpoint so re-enabling / reconnecting doesn't pile up.
-            sub = frame.get("subscription") or {}
-            ep = sub.get("endpoint")
-            if not ep:
+            sub = frame.get("subscription")
+            if not push_sub_ok(sub):
+                mobile.send_json({"type": "error", "error": "pushSubscribe: needs an https endpoint"})
                 return
+            ep = sub["endpoint"]
             with self.lock:
                 self.push_subs = [s for s in self.push_subs if s.get("endpoint") != ep]
                 self.push_subs.append(sub)
                 workers = list(self.workers.values())
-                subs_snapshot = list(self.push_subs)
-            save_push_subs(subs_snapshot)
+                total = len(self.push_subs)
+            save_push_subs(self._push_copy)
             for w in workers:
                 w.send_json({"type": "pushSub", "sub": sub})
             mobile.send_json({"type": "pushOk"})
-            print(f"[relay] push subscription stored ({len(subs_snapshot)} total)", flush=True)
+            print(f"[relay] push subscription stored ({total} total)", flush=True)
             return
         if t == "pushUnsubscribe":
             ep = (frame.get("endpoint") or "")
@@ -1279,7 +1305,7 @@ class Relay:
                 self.push_subs = [s for s in self.push_subs if s.get("endpoint") != ep]
                 subs_snapshot = list(self.push_subs)
                 workers = list(self.workers.values())
-            save_push_subs(subs_snapshot)
+            save_push_subs(self._push_copy)
             # Tell the workers too: they each cache the list and do the actual
             # ringing, so "alerts off" used to keep ringing until a worker
             # happened to reconnect. `pushSubs` replaces their cache.
@@ -1359,37 +1385,45 @@ class Relay:
     def ping_loop(self):
         while True:
             time.sleep(PING_EVERY)
-            now = time.time()
-            with self.lock:
-                conns = list(self.workers.values()) + list(self.mobiles.values())
-            stale = []
-            for c in conns:
-                if (c.role == "mobile" and not c.authed()
-                        and time.monotonic() - c.connected_at > UNAUTH_TTL):
-                    c.dead = True
-                    c.close()
-                    continue
-                c.ping()
-                # A half-open worker keeps accepting our pings into the kernel
-                # buffer but never pongs back. If it's gone silent past the
-                # threshold, reap it here — its blocking read thread may stay
-                # parked until TCP finally breaks (minutes), and until then the
-                # roster would keep showing it online and route frames into a
-                # black hole. Workers only (don't evict a backgrounded phone).
-                if c.role == "worker" and not c.dead and (now - c.last_seen) > STALE_AFTER:
-                    c.dead = True
-                    stale.append(c)
-            for w in stale:
-                print(f"[relay] worker stale ({int(now - w.last_seen)}s silent), dropping: {w.ident}", flush=True)
-                self.drop_worker(w)   # removes from roster + broadcasts the change
-                w.close()             # unblock its read thread / force a reconnect
-            # Heartbeat roster: WS protocol pings are invisible to browser JS, so a
-            # fleet page idling on the projects rung otherwise hears NOTHING at the
-            # app level and can't tell a quiet link from a dead one (a page can sit
-            # on a stale roster for hours — the "machine vanished while it was up"
-            # bug). A roster every PING_EVERY gives every authed mobile a JS-visible
-            # pulse, and converges any missed join/leave broadcast within one tick.
-            self.broadcast_roster()
+            # This one thread does every ping, reap and heartbeat: a bad tick
+            # must not end it.
+            try:
+                self._ping_tick()
+            except Exception as e:
+                print(f"[relay] ping tick failed: {type(e).__name__}: {e}", flush=True)
+
+    def _ping_tick(self):
+        now = time.time()
+        with self.lock:
+            conns = list(self.workers.values()) + list(self.mobiles.values())
+        stale = []
+        for c in conns:
+            if (c.role == "mobile" and not c.authed()
+                    and time.monotonic() - c.connected_at > UNAUTH_TTL):
+                c.dead = True
+                c.close()
+                continue
+            c.ping()
+            # A half-open worker keeps accepting our pings into the kernel
+            # buffer but never pongs back. If it's gone silent past the
+            # threshold, reap it here — its blocking read thread may stay
+            # parked until TCP finally breaks (minutes), and until then the
+            # roster would keep showing it online and route frames into a
+            # black hole. Workers only (don't evict a backgrounded phone).
+            if c.role == "worker" and not c.dead and (now - c.last_seen) > STALE_AFTER:
+                c.dead = True
+                stale.append(c)
+        for w in stale:
+            print(f"[relay] worker stale ({int(now - w.last_seen)}s silent), dropping: {w.ident}", flush=True)
+            self.drop_worker(w)   # removes from roster + broadcasts the change
+            w.close()             # unblock its read thread / force a reconnect
+        # Heartbeat roster: WS protocol pings are invisible to browser JS, so a
+        # fleet page idling on the projects rung otherwise hears NOTHING at the
+        # app level and can't tell a quiet link from a dead one (a page can sit
+        # on a stale roster for hours — the "machine vanished while it was up"
+        # bug). A roster every PING_EVERY gives every authed mobile a JS-visible
+        # pulse, and converges any missed join/leave broadcast within one tick.
+        self.broadcast_roster()
 
 
 RELAY = Relay()
@@ -1469,6 +1503,21 @@ class Handler(BaseHTTPRequestHandler):
 
     STT_WORDS_DOC = "stt-words.txt"
     STT_WORDS_MAX = 64 * 1024
+
+    def _body_len(self):
+        """Content-Length as an int, 0 if absent, None if it isn't a plain number."""
+        raw = self.headers.get("Content-Length") or "0"
+        return int(raw) if re.fullmatch(r"[0-9]{1,10}", raw) else None
+
+    def _refuse_body(self):
+        """Call before refusing a request whose body is still unread. Left on a
+        kept-alive connection it would be parsed as the next request, so the
+        connection ends here. A small body is read off first: closing on unread
+        bytes resets the socket and can lose the reply."""
+        self.close_connection = True
+        n = self._body_len()
+        if n and n <= 256 * 1024:
+            self.rfile.read(n)
 
     def _mobile_http_ok(self, q):
         """The page's HTTP credential, same as /upload: the passkey session (`s=`)
@@ -1575,13 +1624,16 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             lengths = self.headers.get_all("Content-Length", [])
             if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,7}", lengths[0]):
+                self.close_connection = True
                 return self._send_json({"error": "one valid Content-Length required"}, 400)
             n = int(lengths[0])
             if n > self.STT_WORDS_MAX:
+                self._refuse_body()
                 return self._send_json({"error": "word list too large"}, 413)
             self.connection.settimeout(15)
             body = self.rfile.read(n)
             if len(body) != n:
+                self.close_connection = True
                 return self._send_json({"error": "incomplete request body"}, 400)
             try:
                 body.decode("utf-8")
@@ -1624,6 +1676,7 @@ class Handler(BaseHTTPRequestHandler):
         """Reverse-proxy /pm/* → the co-located controller (CONTROLLER_PORT). Gated
         by the passkey session (see _pm_session_ok). 401 unauthed, 502 if down."""
         if not self._pm_session_ok():
+            self._refuse_body()
             return self._send_json({"error": "unauthorized — unlock with your passkey first"}, 401)
         import urllib.error
         import urllib.request
@@ -1631,7 +1684,11 @@ class Handler(BaseHTTPRequestHandler):
         url = f"http://127.0.0.1:{CONTROLLER_PORT}{sub}"
         headers, body = {}, None
         if method == "POST":
-            n = int(self.headers.get("Content-Length", "0") or 0)
+            n = self._body_len()
+            if n is None or n > MAX_UPLOAD:
+                self.close_connection = True
+                return self._send_json({"error": "bad Content-Length" if n is None else "body too large"},
+                                       400 if n is None else 413)
             body = self.rfile.read(n) if n else b""
             ct = self.headers.get("Content-Type")
             if ct:
@@ -1753,8 +1810,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         q = self._q()
         path = self.path.split("?")[0]
-        # Serve the fleet mobile UI (token comes from ?t= in the page's query, like
-        # the harness). The page then dials /ws as a mobile and speaks the protocol.
+        # Serve the fleet mobile UI. The page then dials /ws as a mobile and
+        # unlocks with the passkey.
         if path == "/" or path == "/index.html":
             return self._serve_file("index.html", "text/html; charset=utf-8")
         if path == "/favicon.png":

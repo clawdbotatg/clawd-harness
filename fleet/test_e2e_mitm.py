@@ -5,11 +5,10 @@ ephemerals, cannot impersonate either side, and cannot inject records. This is
 the property that lets us treat the relay as untrusted. Exits non-zero on any
 hole. Reuses the FakePasskey + worker verifier from test_e2e.py.
 """
-import os
 import sys
 
 import e2e
-from test_e2e import FakePasskey, make_worker_verifier, run_handshake
+from test_e2e import FakePasskey, make_worker_verifier, run_handshake, tampered_shello
 
 FAILED = []
 
@@ -20,11 +19,12 @@ def check(name, cond):
         FAILED.append(name)
 
 
-def raises(fn):
+def raises(fn, why):
+    """True iff fn raises exactly this E2EError."""
     try:
         fn(); return False
-    except Exception:
-        return True
+    except e2e.E2EError as e:
+        return str(e) == why
 
 
 def main():
@@ -45,33 +45,35 @@ def main():
     relay_guess = e2e.key_schedule(e2e.ecdh(relay_eph, e2e.pub_raw(relay_eph.public_key())),
                                    mid, b"?", b"?", b"?", b"?", ik_w)
     forged = e2e.Session(relay_guess, "worker")
-    check("relay cannot decrypt a captured record", raises(lambda: forged.open(record)))
+    check("relay cannot decrypt a captured record", raises(lambda: forged.open(record), "auth"))
     check("real worker still decrypts it", wsess.open(record)[0] == e2e.KIND_JSON)
 
     print("integrity (relay cannot inject/forge a record):")
-    inject = forged.seal(e2e.KIND_JSON, b'{"type":"input","data":"rm -rf /\\n"}')
-    check("relay-forged record rejected by the worker", raises(lambda: wsess.open(inject)))
+    # sealed as the mobile, ahead of the replay window: only the key can refuse it
+    as_mobile = e2e.Session(relay_guess, "mobile")
+    as_mobile.seq_send = 99
+    inject = as_mobile.seal(e2e.KIND_JSON, b'{"type":"input","data":"rm -rf /\\n"}')
+    check("relay-forged record rejected by the worker", raises(lambda: wsess.open(inject), "auth"))
 
     print("ephemeral substitution:")
     # (a) relay swaps the mobile's ephemeral toward the worker → the worker's
     # expected passkey challenge no longer matches what the mobile signed.
     check("swap mobile ephemeral → worker rejects the assertion",
-          raises(lambda: _swap_epk_m(idp, pk, verify, mid)))
+          raises(lambda: _swap_epk_m(idp, pk, verify, mid), "confirm"))
     # (b) relay swaps the worker's ephemeral toward the mobile → the worker's
     # signature over the transcript no longer verifies.
     check("swap worker ephemeral → mobile aborts on the signature",
-          raises(lambda: run_handshake(idp, pk, verify,
-                 tamper_shello=lambda sh: dict(sh, epk_w=e2e.b64u(b"\x04" + os.urandom(64))))))
+          raises(lambda: tampered_shello(idp, verify), "worker-sig"))
 
     print("impersonation:")
     # (c) relay tries to be the worker to the mobile with its OWN identity key.
     # A mobile that has pinned the real worker refuses.
     check("relay impersonating the worker (own identity) → pin mismatch",
-          raises(lambda: _impersonate_worker(pk, verify, ik_w, mid)))
+          raises(lambda: _impersonate_worker(pk, verify, ik_w, mid), "pin"))
     # (d) relay tries to be the mobile to the worker: it has no passkey, so it
     # cannot produce a valid channel-bound assertion.
     check("relay impersonating the mobile (no passkey) → worker rejects",
-          raises(lambda: _impersonate_mobile(idp, verify, mid)))
+          raises(lambda: _impersonate_mobile(idp, verify, mid), "passkey"))
 
     if FAILED:
         print("\nMITM HOLES:", FAILED)

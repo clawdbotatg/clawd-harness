@@ -22,7 +22,6 @@ Run: python3 fleet/test_skills_lib.py
 """
 import base64
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -37,32 +36,24 @@ from urllib.parse import quote
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fleet_ws  # noqa: E402
+import testenv   # noqa: E402
 import worker    # noqa: E402  (_skills_sync_cleanup — the retired-sync janitor)
 
-PORT = "8807"
+PORT = testenv.free_port()
 BASE = f"http://127.0.0.1:{PORT}"
 WS = f"ws://127.0.0.1:{PORT}"
 TOKEN = "skills-test-worker"
 MOBILE = "skills-test-mobile"
 TMP = Path(tempfile.mkdtemp(prefix="clawd-skills-test."))
-STORE = TMP / "store"
+STORE = TMP / "skills"
 
-ENV = {
-    **os.environ,
-    "FLEET_PORT": PORT,
-    "FLEET_BIND": "127.0.0.1",
-    "FLEET_MOBILE_TOKEN": MOBILE,
-    "FLEET_WORKER_TOKEN": TOKEN,
-    "FLEET_REQUIRE_PASSKEY": "0",
-    "FLEET_SKILLS_DIR": str(STORE),
-    "FLEET_PREFS_FILE": str(TMP / "prefs.json"),
-    "FLEET_SESSIONS_FILE": str(TMP / "sessions.json"),
-    "FLEET_PUSH_SUBS_FILE": str(TMP / "push.json"),
-    # never the box's real roster / iron to-do / bridge-token files
-    "FLEET_ROSTER_FILE": str(TMP / "roster.json"),
-    "FLEET_TODOS_FILE": str(TMP / "todos.json"),
-    "FLEET_TODO_BRIDGE_FILE": str(TMP / "todo-bridge.token"),
-}
+# testenv drops the FLEET_* values that importing worker loads from a real fleet.env
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_MOBILE_TOKEN=MOBILE,
+    FLEET_WORKER_TOKEN=TOKEN,
+    FLEET_REQUIRE_PASSKEY="0",
+)
 
 
 def call(path, payload=None, token=TOKEN):
@@ -128,7 +119,7 @@ SKILL_BODY = "---\nname: vesta\ndescription: put words on the Vestaboard\n---\nc
 def main():
     proc = subprocess.Popen([sys.executable, "relay.py"], env=ENV, cwd=str(HERE),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     checks, socks = [], []
 
     def check(name, cond):

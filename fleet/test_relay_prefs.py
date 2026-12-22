@@ -19,7 +19,7 @@ Asserts the three properties the UI depends on:
 Run: python3 fleet/test_relay_prefs.py
 """
 import json
-import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,29 +29,21 @@ from pathlib import Path
 from urllib.parse import quote
 
 import fleet_ws
+import testenv
 
 HERE = Path(__file__).resolve().parent
-PORT = "8803"
+PORT = testenv.free_port()
 RELAY = f"ws://127.0.0.1:{PORT}"
 TOKEN = "prefs-test-token"
-PREFS = Path(tempfile.gettempdir()) / "clawd-fleet-test.prefs.json"
+TMP = Path(tempfile.mkdtemp(prefix="clawd-fleet-prefs-"))
+PREFS = TMP / "prefs.json"
 
-ENV = {
-    **os.environ,
-    "FLEET_PORT": PORT,
-    "FLEET_BIND": "127.0.0.1",
-    "FLEET_MOBILE_TOKEN": TOKEN,
-    "FLEET_WORKER_TOKEN": "prefs-test-worker",
-    "FLEET_REQUIRE_PASSKEY": "0",     # the gate itself is test_relay_passkey.py's job
-    "FLEET_PREFS_FILE": str(PREFS),
-    "FLEET_SESSIONS_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test-prefs.sessions.json"),
-    "FLEET_PUSH_SUBS_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test-prefs.push.json"),
-    # never the box's real roster / iron to-do / bridge-token files — this test's
-    # irons write PRUNES every to-do list whose iron it doesn't know
-    "FLEET_ROSTER_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test-prefs.roster.json"),
-    "FLEET_TODOS_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test-prefs.todos.json"),
-    "FLEET_TODO_BRIDGE_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test-prefs.todo-bridge.token"),
-}
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_MOBILE_TOKEN=TOKEN,
+    FLEET_WORKER_TOKEN="prefs-test-worker",
+    FLEET_REQUIRE_PASSKEY="0",     # the gate itself is test_relay_passkey.py's job
+)
 
 
 def dial():
@@ -94,10 +86,9 @@ def wait_for(inbox, pred, timeout=4.0):
 
 
 def main():
-    PREFS.unlink(missing_ok=True)
     proc = subprocess.Popen([sys.executable, "relay.py"], env=ENV, cwd=str(HERE),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     checks = []
 
     def check(name, cond):
@@ -210,7 +201,9 @@ def main():
         in1.clear()
         send1({"type": "prefs",
                "irons": [{"id": f"i{n}", "title": f"t{n}"} for n in range(70)]})
-        capped = wait_for(in1, lambda f: f.get("type") == "prefs" and f.get("irons"))
+        # by id: step 8's later echoes (the old two irons) can still be arriving
+        capped = wait_for(in1, lambda f: f.get("type") == "prefs"
+                          and (f.get("irons") or [{}])[0].get("id") == "i0")
         check("iron list capped at 64", capped and len(capped["irons"]) == 64)
     finally:
         for s in socks:
@@ -223,7 +216,7 @@ def main():
             proc.wait(timeout=3)
         except Exception:
             proc.kill()
-        PREFS.unlink(missing_ok=True)
+        shutil.rmtree(TMP, ignore_errors=True)
 
     ok = all(c for _, c in checks)
     print("PASSED: relay prefs shared + ordered + sanitized" if ok else "FAILED")

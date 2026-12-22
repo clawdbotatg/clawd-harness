@@ -13,35 +13,26 @@ phone keyboard read with a fleet-docs credential. On a throwaway relay:
      with a doc credential returns the same bytes.
 Exits non-zero on any failure.
 """
-import json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
+import hashlib, json, subprocess, sys, tempfile, urllib.request, urllib.error
 from pathlib import Path
 from urllib.parse import quote
 
+import testenv
+
 HERE = Path(__file__).resolve().parent
-PORT = "8809"
+PORT = testenv.free_port()
 BASE = f"http://127.0.0.1:{PORT}"
 TOKEN = "stt-words-test-token"
 TMP = Path(tempfile.mkdtemp(prefix="stt-words-test-"))
 CRED_FILE = TMP / "docs.credentials.json"
 DOC_TOKEN = "docs-agent-token-for-test"
 
-ENV = {
-    **os.environ,
-    "FLEET_PORT": PORT,
-    "FLEET_BIND": "127.0.0.1",
-    "FLEET_MOBILE_TOKEN": TOKEN,
-    "FLEET_WORKER_TOKEN": "stt-words-test-worker",
-    "FLEET_REQUIRE_PASSKEY": "0",     # the gate is the mobile token here (PASSKEY_ONLY off)
-    "FLEET_PREFS_FILE": str(TMP / "prefs.json"),
-    "FLEET_SESSIONS_FILE": str(TMP / "sessions.json"),
-    "FLEET_PUSH_SUBS_FILE": str(TMP / "push.json"),
-    # never the box's real roster / iron to-do / bridge-token files
-    "FLEET_ROSTER_FILE": str(TMP / "roster.json"),
-    "FLEET_TODOS_FILE": str(TMP / "todos.json"),
-    "FLEET_TODO_BRIDGE_FILE": str(TMP / "todo-bridge.token"),
-    "FLEET_DOCS_DIR": str(TMP / "docs"),
-    "FLEET_DOCS_CREDENTIALS_FILE": str(CRED_FILE),
-}
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_MOBILE_TOKEN=TOKEN,
+    FLEET_WORKER_TOKEN="stt-words-test-worker",
+    FLEET_REQUIRE_PASSKEY="0",     # the gate is the mobile token here (PASSKEY_ONLY off)
+)
 
 
 def http(method, path, body=None, headers=None):
@@ -55,15 +46,12 @@ def http(method, path, body=None, headers=None):
 
 def main():
     # a doc credential so step 5 can read the shelf the way fleet-docs does
-    try:
-        sys.path.insert(0, str(HERE))
-        import docs_store
-        CRED_FILE.write_text(json.dumps(docs_store.Credentials.example(DOC_TOKEN)) if hasattr(docs_store.Credentials, "example") else "{}")
-    except Exception:
-        CRED_FILE.write_text("{}")
+    CRED_FILE.write_text(json.dumps([{
+        "id": "stt-test", "sha256": hashlib.sha256(DOC_TOKEN.encode()).hexdigest(),
+        "permissions": ["read"], "prefixes": ["stt-"]}]))
     proc = subprocess.Popen([sys.executable, "relay.py"], env=ENV, cwd=str(HERE),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     checks = []
 
     def check(name, cond, detail=""):
@@ -102,6 +90,11 @@ def main():
         # 5. it's the doc shelf's file
         on_disk = list((TMP / "docs").rglob("stt-words.txt"))
         check("stored as stt-words.txt on the doc shelf", bool(on_disk) and on_disk[0].read_bytes() == text, str(on_disk))
+        doc = "/docs/get?name=stt-words.txt"
+        st, _, body = http("GET", doc, headers={"Authorization": f"Bearer {DOC_TOKEN}"})
+        check("a doc credential reads the same bytes", st == 200 and body == text, f"{st} {body[:80]!r}")
+        st, _, _ = http("GET", doc, headers={"Authorization": "Bearer nope"})
+        check("…and a wrong one is refused", st == 403, str(st))
     finally:
         proc.terminate()
         try:

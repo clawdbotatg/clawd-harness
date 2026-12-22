@@ -39,23 +39,39 @@ git merge --ff-only --quiet origin/main 2>/dev/null || {
     exit 0
 }
 after=$(git rev-parse HEAD)
-[ "$before" = "$after" ] && exit 0
+# A service whose restart hasn't succeeded yet has a marker here, so a failed one
+# is retried on the next run even when there is nothing new to pull.
+pending="$(git rev-parse --absolute-git-dir)/relay-pull-pending"
+if [ "$before" = "$after" ]; then
+    ls "$pending".* >/dev/null 2>&1 || exit 0
+    changed=""
+else
+    changed=$(git diff --name-only "$before" "$after")
+    echo "pulled $(git rev-parse --short "$before") -> $(git rev-parse --short "$after")"
+    echo "$changed" | sed 's/^/    /'
+fi
 
-changed=$(git diff --name-only "$before" "$after")
-echo "pulled $(git rev-parse --short "$before") -> $(git rev-parse --short "$after")"
-echo "$changed" | sed 's/^/    /'
+# restart_for <service> <regex>: restart it if a changed file matches, or if the
+# last try failed. (<<< not a pipe: grep -q quits early, and under pipefail the
+# SIGPIPE that gives `echo` on a long list reads as "no match".)
+restart_for() {
+    if [ ! -e "$pending.$1" ]; then
+        grep -qE "$2" <<<"$changed" || return 0
+    fi
+    : > "$pending.$1"
+    echo "code for $1 changed — restarting it"
+    if sudo systemctl restart "$1"; then
+        rm -f "$pending.$1"
+    else
+        echo "restart of $1 FAILED — retrying on the next run"
+    fi
+}
 
 # relay.py and the local modules it imports (keep in step with its imports)
-if echo "$changed" | grep -qE '^fleet/(relay|fleet_ws|docs_store|projkey|todo_store|webauthn)\.py$'; then
-    echo "relay code changed — restarting the relay"
-    sudo systemctl restart clawd-fleet-relay
-fi
+restart_for clawd-fleet-relay '^fleet/(relay|fleet_ws|docs_store|projkey|todo_store|webauthn)\.py$'
 # buildinfo.WATCH + projkey (worker.py imports it)
-if echo "$changed" | grep -qE '^fleet/(worker|e2e|fleet_ws|webauthn|webpush|sysstats|buildinfo|projkey)\.py$'; then
-    echo "worker code changed — restarting the relay-node worker"
-    sudo systemctl restart clawd-fleet-worker
-fi
-if echo "$changed" | grep -q '^controller/'; then
+restart_for clawd-fleet-worker '^fleet/(worker|e2e|fleet_ws|webauthn|webpush|sysstats|buildinfo|projkey)\.py$'
+if grep -q '^controller/' <<<"$changed"; then
     echo "WARNING: controller code changed but NOT restarted (a restart kills a"
     echo "         running PM turn). Run when quiet:"
     echo "         sudo systemctl restart clawd-controller"

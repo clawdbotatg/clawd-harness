@@ -3,67 +3,51 @@
 
 A shared shelf of named files on the relay box (h.atg.link) so an agent on one
 machine can leave a plan for an agent on another — from anywhere on the web.
-Its own token (never the worker/mobile token: it rides inside the `fleet-docs`
-library skill). Boots a REAL relay on a tmp store and asserts:
+Each agent has its own bearer credential (docs_admin.py; never the worker/mobile
+token). Boots a REAL relay on a tmp store and asserts:
 
-  1. auth: every /docs/* endpoint refuses without the docs token; the worker
-     token does NOT open it
+  1. auth: every /docs/* endpoint refuses without a doc credential; the
+     worker token does NOT open it
   2. hostile names are fenced (traversal, dotfiles, spaces); size cap 413s
-  3. put → list → get round-trips bytes, content-type by extension; put is
-     an upsert and the old bytes land in .trash
+  3. put → list → get round-trips bytes, always as an octet-stream download;
+     put is an upsert and the old bytes land in .trash
   4. rm trashes (not gone), 404 on a missing doc, .trash never lists
 
 Run: python3 fleet/test_docs_store.py
 """
 import json
 import hashlib
-import socket
-import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import quote
 
+import testenv
+
 HERE = Path(__file__).resolve().parent
-_socket = socket.socket()
-_socket.bind(("127.0.0.1", 0))
-PORT = str(_socket.getsockname()[1])
-_socket.close()
+PORT = testenv.free_port()
 BASE = f"http://127.0.0.1:{PORT}"
 TOKEN = "docs-test-token"
 WORKER = "docs-test-worker"
 TMP = Path(tempfile.mkdtemp(prefix="clawd-docs-test."))
 STORE = TMP / "docs"
-CREDENTIALS = TMP / "credentials.json"
+CREDENTIALS = TMP / "docs.credentials.json"
 CREDENTIALS.write_text(json.dumps([{
     "id": "test-agent", "sha256": hashlib.sha256(TOKEN.encode()).hexdigest(),
     "permissions": ["read", "write", "delete"], "prefixes": [""]
 }]))
 
-ENV = {
-    **os.environ,
-    "FLEET_PORT": PORT,
-    "FLEET_BIND": "127.0.0.1",
-    "FLEET_MOBILE_TOKEN": "docs-test-mobile",
-    "FLEET_WORKER_TOKEN": WORKER,
-    "FLEET_DOCS_CREDENTIALS_FILE": str(CREDENTIALS),
-    "FLEET_DOCS_DIR": str(STORE),
-    "FLEET_MAX_DOC_BYTES": "4096",
-    "FLEET_REQUIRE_PASSKEY": "0",
-    "FLEET_SKILLS_DIR": str(TMP / "skills"),
-    "FLEET_PREFS_FILE": str(TMP / "prefs.json"),
-    "FLEET_SESSIONS_FILE": str(TMP / "sessions.json"),
-    "FLEET_PUSH_SUBS_FILE": str(TMP / "push.json"),
-    # never the box's real roster / iron to-do / bridge-token files
-    "FLEET_ROSTER_FILE": str(TMP / "roster.json"),
-    "FLEET_TODOS_FILE": str(TMP / "todos.json"),
-    "FLEET_TODO_BRIDGE_FILE": str(TMP / "todo-bridge.token"),
-}
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_MOBILE_TOKEN="docs-test-mobile",
+    FLEET_WORKER_TOKEN=WORKER,
+    FLEET_MAX_DOC_BYTES="4096",
+    FLEET_REQUIRE_PASSKEY="0",
+)
 
 
 def call(path, body=None, token=TOKEN, method=None):
@@ -88,7 +72,7 @@ def j(data):
 def main():
     proc = subprocess.Popen([sys.executable, "relay.py"], env=ENV, cwd=str(HERE),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     checks = []
 
     def check(name, cond):

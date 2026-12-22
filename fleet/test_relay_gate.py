@@ -13,12 +13,15 @@ isolated state files and asserts, over real sockets:
      a valid one passes the gate and fails only on the missing machine);
   5. the per-session upload quota trips (429);
   6. an oversize frame from a mobile drops the socket;
-  7. the unauthenticated-socket cap refuses the N+1th parked mobile.
+  7. the unauthenticated-socket cap refuses the N+1th parked mobile;
+  8. a refused /pm or /stt/words request ends its connection: the unread body
+     is never answered as a second request;
+  9. push: a non-https endpoint is refused, and a reconnecting worker is told
+     the current list even when it is empty.
 
 Run: python3 fleet/test_relay_gate.py
 """
 import json
-import os
 import socket
 import struct
 import subprocess
@@ -34,9 +37,10 @@ import urllib.error
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fleet_ws  # noqa: E402
+import testenv  # noqa: E402
 from test_webauthn import CRED_ID, PX, PY  # noqa: E402
 
-PORT = "8802"
+PORT = testenv.free_port()
 RELAY = f"ws://127.0.0.1:{PORT}"
 HTTP = f"http://127.0.0.1:{PORT}"
 WTOK = "gate-worker-token"
@@ -44,30 +48,20 @@ CTOK = "gate-controller-token"
 GOOD_SESS = "gate-test-session-token-abcdefghijklmnop"
 TMP = Path(tempfile.mkdtemp(prefix="clawd-fleet-gate-"))
 
-ENV = {
-    **os.environ,
-    "FLEET_PORT": PORT,
-    "FLEET_BIND": "127.0.0.1",
-    "FLEET_PASSKEY_ONLY": "1",
-    "FLEET_REQUIRE_PASSKEY": "1",
-    "FLEET_WORKER_TOKEN": WTOK,
-    "FLEET_CONTROLLER_TOKEN": CTOK,
-    "FLEET_RP_ID": "h.atg.link",
-    "FLEET_ORIGIN": "https://h.atg.link",
-    "FLEET_MAX_UNAUTH": "3",
-    "FLEET_UNAUTH_TTL": "10",
-    "FLEET_MOBILE_MAX_MESSAGE": str(64 * 1024),
-    "FLEET_UPLOAD_QUOTA": str(10 * 1024),
-    "FLEET_MAX_UPLOAD": "9000",
-    # every state file isolated — never the live fleet/.clawd-fleet.*.json
-    "FLEET_PASSKEY_FILE": str(TMP / "passkeys.json"),
-    "FLEET_SESSIONS_FILE": str(TMP / "sessions.json"),
-    "FLEET_PREFS_FILE": str(TMP / "prefs.json"),
-    "FLEET_PUSH_SUBS_FILE": str(TMP / "push.json"),
-    "FLEET_VAPID_FILE": str(TMP / "vapid.json"),
-    "FLEET_ROSTER_FILE": str(TMP / "roster.json"),
-    "FLEET_SKILLS_DIR": str(TMP / "skills"),
-}
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_PASSKEY_ONLY="1",
+    FLEET_REQUIRE_PASSKEY="1",
+    FLEET_WORKER_TOKEN=WTOK,
+    FLEET_CONTROLLER_TOKEN=CTOK,
+    FLEET_RP_ID="h.atg.link",
+    FLEET_ORIGIN="https://h.atg.link",
+    FLEET_MAX_UNAUTH="3",
+    FLEET_UNAUTH_TTL="10",
+    FLEET_MOBILE_MAX_MESSAGE=str(64 * 1024),
+    FLEET_UPLOAD_QUOTA=str(10 * 1024),
+    FLEET_MAX_UPLOAD="9000",
+)
 
 
 class Peer:
@@ -150,7 +144,7 @@ def main():
     (TMP / "sessions.json").write_text(json.dumps({GOOD_SESS: time.time() + 3600}))
     proc = subprocess.Popen([sys.executable, "relay.py"], env=ENV, cwd=str(HERE),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     checks = []
 
     def check(name, cond):
@@ -203,6 +197,32 @@ def main():
         check("upload quota trips → 429",
               post_upload(f"machine=no-such-box&s={quote(GOOD_SESS)}", body=b"x" * 8000) == 429)
 
+        # 8. refusals before the body is read (raw sockets: a leftover body used
+        #    to be parsed as the next request on the kept-alive connection)
+        smuggled = b"GET /push/vapidPublicKey HTTP/1.1\r\nHost: x\r\n\r\n"
+
+        def raw(path, length, body=smuggled, cookie=""):
+            with socket.create_connection(("127.0.0.1", int(PORT)), timeout=5) as so:
+                so.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\n{cookie}Content-Length: {length}\r\n\r\n".encode() + body)
+                out = b""
+                try:
+                    while chunk := so.recv(65536):
+                        out += chunk
+                except OSError:
+                    out += b"<timeout or reset>"
+                return out
+        r = raw("/pm/api/chat", len(smuggled))
+        check("/pm without a session: one 401, connection closed",
+              r.startswith(b"HTTP/1.1 401") and r.count(b"HTTP/1.1 ") == 1 and b"<timeout" not in r)
+        pmt = f"Cookie: pmt={GOOD_SESS}\r\n"
+        r = raw("/pm/api/chat", "-1", cookie=pmt)
+        check("/pm with a negative Content-Length → 400", r.startswith(b"HTTP/1.1 400"))
+        r = raw("/pm/api/chat", "9001", body=b"", cookie=pmt)
+        check("/pm body over the cap → 413", r.startswith(b"HTTP/1.1 413"))
+        r = raw(f"/stt/words?s={quote(GOOD_SESS)}", "nope")
+        check("/stt/words with a bad Content-Length: one 400, connection closed",
+              r.startswith(b"HTTP/1.1 400") and r.count(b"HTTP/1.1 ") == 1)
+
         # 6. oversize frame from a mobile drops the socket (cap 64 KiB here)
         big = Peer(f"{RELAY}/ws?role=mobile")
         big.wait_for(lambda f: f.get("type") == "authRequired")
@@ -250,10 +270,21 @@ def main():
         check("turning alerts off sends workers the reduced list (they stop ringing)",
               gone is not None and not any(x.get("endpoint") == "https://push.example/a"
                                            for x in gone.get("subs") or []))
+        wk.inbox.clear()
+        p2.inbox.clear()
+        for bad in ({"endpoint": "http://push.example/b"}, {"endpoint": "not a url"}, {"endpoint": 7}, "junk"):
+            p2.send({"type": "pushSubscribe", "subscription": bad})
+        check("a push endpoint that isn't https is refused",
+              p2.wait_for(lambda f: f.get("type") == "error" and "https" in f.get("error", "")) is not None)
+        time.sleep(0.3)
+        check("…and never reaches a worker", not any(f.get("type") == "pushSub" for f in wk.inbox))
         # (audit 2026-11-09) a worker that reconnects supersedes its old socket:
         # the old one is CLOSED at once, and its exit does not read as "offline"
         wk2 = Peer(f"{RELAY}/ws?role=worker&machine=gatebox&host=gate.local&t={quote(WTOK)}")
         check("a superseded worker socket is closed right away", wk.closed.wait(3.0))
+        empty = wk2.wait_for(lambda f: f.get("type") == "pushSubs")
+        check("a reconnecting worker gets the push list even when it is empty",
+              empty is not None and empty.get("subs") == [])
         time.sleep(0.5)                          # let the old handler thread exit
         p2.inbox.clear()
         p2.send({"type": "list"})

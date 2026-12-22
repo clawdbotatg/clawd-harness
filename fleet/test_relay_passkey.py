@@ -12,7 +12,7 @@ test_webauthn.py.
 Run: python3 relay/test_relay_passkey.py
 """
 import json
-import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,34 +21,26 @@ import time
 from pathlib import Path
 
 import fleet_ws
+import testenv
 from test_webauthn import AS_AUTH, AS_CLIENT, AS_SIG, CRED_ID, PX, PY
 
 HERE = Path(__file__).resolve().parent
-PORT = "8801"
+PORT = testenv.free_port()
 RELAY = f"ws://127.0.0.1:{PORT}"
 TOKEN = "smoke-mobile-token"
 # Isolated temp store — NEVER the real fleet/.clawd-fleet.passkeys.json (a live
 # worker uses that path; clobbering it would wipe a provisioned passkey).
-STORE = Path(tempfile.gettempdir()) / "clawd-fleet-test.passkeys.json"
+TMP = Path(tempfile.mkdtemp(prefix="clawd-fleet-passkey-"))
+STORE = TMP / "passkeys.json"
 
-ENV = {
-    **os.environ,
-    "FLEET_PORT": PORT,
-    "FLEET_BIND": "127.0.0.1",
-    "FLEET_MOBILE_TOKEN": TOKEN,
-    "FLEET_WORKER_TOKEN": "smoke-worker-token",
-    "FLEET_REQUIRE_PASSKEY": "1",
-    "FLEET_RP_ID": "h.atg.link",
-    "FLEET_ORIGIN": "https://h.atg.link",
-    "FLEET_PASSKEY_FILE": str(STORE),
-    # Same isolation for the persisted edge-session table (relay writes it on
-    # every passkey success) — never the live fleet/.clawd-fleet.sessions.json.
-    "FLEET_SESSIONS_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test.sessions.json"),
-    # never the box's real roster / iron to-do / bridge-token files
-    "FLEET_ROSTER_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test.roster.json"),
-    "FLEET_TODOS_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test.todos.json"),
-    "FLEET_TODO_BRIDGE_FILE": str(Path(tempfile.gettempdir()) / "clawd-fleet-test.todo-bridge.token"),
-}
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_MOBILE_TOKEN=TOKEN,
+    FLEET_WORKER_TOKEN="smoke-worker-token",
+    FLEET_REQUIRE_PASSKEY="1",
+    FLEET_RP_ID="h.atg.link",
+    FLEET_ORIGIN="https://h.atg.link",
+)
 
 
 def main():
@@ -56,7 +48,7 @@ def main():
                                   "y": format(PY, "064x"), "sign_count": 0}]))
     proc = subprocess.Popen([sys.executable, "relay.py"], env=ENV, cwd=str(HERE),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     checks = []
 
     def check(name, cond):
@@ -246,7 +238,7 @@ def main():
             proc.wait(timeout=3)
         except Exception:
             proc.kill()
-        STORE.unlink(missing_ok=True)
+        shutil.rmtree(TMP, ignore_errors=True)
 
     ok = all(c for _, c in checks)
     print("PASSED: relay passkey gate enforced" if ok else "FAILED")

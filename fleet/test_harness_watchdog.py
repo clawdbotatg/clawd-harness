@@ -13,7 +13,12 @@ service after HARNESS_KICK_AFTER of continuous failure. Guards:
 Exits non-zero on any failure.
 """
 import sys
+import tempfile
+
+import testenv
 import worker as workermod
+
+testenv.isolate_worker(workermod, tempfile.mkdtemp(prefix="clawd-fleet-watchdog-"))
 
 FAILED = []
 

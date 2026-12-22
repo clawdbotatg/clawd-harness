@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import testenv
 from docs_store import Credentials, DocError, RateLimit, Store
 
 
@@ -102,19 +103,12 @@ class HttpTests(unittest.TestCase):
                                 "sha256": hashlib.sha256(f"writer{i}-token".encode()).hexdigest(),
                                 "permissions": ["read", "write", "delete"], "prefixes": [""]})
         cls.credentials.write_text(json.dumps(cls.entries))
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", 0))
-        cls.port = sock.getsockname()[1]
-        sock.close()
+        cls.port = int(testenv.free_port())
         cls.proc = subprocess.Popen([sys.executable, "relay.py"], cwd=Path(__file__).parent,
-            env={**os.environ, "FLEET_PORT": str(cls.port), "FLEET_BIND": "127.0.0.1",
-                 "FLEET_DOCS_DIR": str(root / "docs"), "FLEET_REQUIRE_PASSKEY": "0",
-                 "FLEET_DOCS_CREDENTIALS_FILE": str(cls.credentials),
-                 "FLEET_MAX_DOC_BYTES": "1024", "FLEET_WORKER_TOKEN": "worker-token",
-                 "FLEET_MOBILE_TOKEN": "mobile-token", "FLEET_PREFS_FILE": str(root / "prefs"),
-                 "FLEET_SESSIONS_FILE": str(root / "sessions"),
-                 "FLEET_ROSTER_FILE": str(root / "roster"), "FLEET_TODOS_FILE": str(root / "todos"),
-                 "FLEET_TODO_BRIDGE_FILE": str(root / "todo-bridge")},
+            env=testenv.env(root, cls.port, FLEET_REQUIRE_PASSKEY="0",
+                            FLEET_DOCS_CREDENTIALS_FILE=str(cls.credentials),
+                            FLEET_MAX_DOC_BYTES="1024", FLEET_WORKER_TOKEN="worker-token",
+                            FLEET_MOBILE_TOKEN="mobile-token"),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(50):
             try:

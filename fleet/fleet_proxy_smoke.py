@@ -12,11 +12,11 @@ asserts every hop — including a **binary PTY frame** tunneled all the way back
 Run:  python3 fleet_proxy_smoke.py
 """
 import json
-import os
+import shutil
 import signal
-import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -25,20 +25,24 @@ from socketserver import TCPServer, ThreadingMixIn
 from urllib.parse import quote, urlparse, parse_qs
 
 import fleet_ws
+import testenv
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-RELAY_PORT = "8798"
-HARNESS_PORT = 8786
+RELAY_PORT = testenv.free_port()
+HARNESS_PORT = int(testenv.free_port())
 TOKEN = "smoketoken"
 HARNESS_TOKEN = "harnesstoken"
 RELAY = f"ws://127.0.0.1:{RELAY_PORT}"
 MACHINE = "mockbox"
 
-ENV = {**os.environ, "FLEET_PORT": RELAY_PORT, "FLEET_TOKEN": TOKEN,
-       "FLEET_REQUIRE_PASSKEY": "0",  # routing smoke: 2nd factor off (covered by test_relay_passkey)
-       "FLEET_E2E_REQUIRE": "0",      # transport smoke: E2E off (covered by test_e2e* + interop)
-       "FLEET_RELAY": RELAY, "FLEET_BIND": "127.0.0.1",
-       "FLEET_SELF_RESTART": "0"}     # a real fleet.env here must not re-exec the test worker at production
+TMP = tempfile.mkdtemp(prefix="clawd-fleet-proxy-smoke-")
+CODE = testenv.copy_code(TMP)
+ENV = testenv.env(
+    TMP, RELAY_PORT,
+    FLEET_TOKEN=TOKEN, FLEET_WORKER_TOKEN=TOKEN,
+    FLEET_REQUIRE_PASSKEY="0",  # routing smoke: 2nd factor off (covered by test_relay_passkey)
+    FLEET_E2E_REQUIRE="0",      # transport smoke: E2E off (covered by test_e2e* + interop)
+    FLEET_RELAY=RELAY,
+)
 
 procs = []
 PTY_SNAPSHOT = b"\x1b[2J\x1b[Hmock-pty-snapshot\r\n"
@@ -147,7 +151,7 @@ def start_mock_harness():
 
 # ── process helpers ───────────────────────────────────────────────────────────
 def spawn(args):
-    p = subprocess.Popen([sys.executable, *args], env=ENV, cwd=HERE,
+    p = subprocess.Popen([sys.executable, *args], env=ENV, cwd=CODE,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     procs.append(p)
     return p
@@ -157,14 +161,15 @@ def cleanup():
     for p in procs:
         try:
             p.send_signal(signal.SIGTERM)
+            p.wait(timeout=5)
         except Exception:
-            pass
+            p.kill()
+    shutil.rmtree(TMP, ignore_errors=True)
 
 
 def main():
     start_mock_harness()
-    spawn(["relay.py"])
-    time.sleep(1.0)
+    testenv.wait_up(spawn(["relay.py"]), RELAY_PORT)
     spawn(["worker.py", "--machine", MACHINE, "--host", "mock-host",
            "--harness", f"ws://127.0.0.1:{HARNESS_PORT}",
            "--harness-token", HARNESS_TOKEN])

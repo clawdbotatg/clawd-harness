@@ -19,7 +19,6 @@ frame seen here can only have come from a join or a stats report.
 Run: python3 fleet/test_relay_stats_fanout.py
 """
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -29,31 +28,21 @@ from pathlib import Path
 from urllib.parse import quote
 
 import fleet_ws
+import testenv
 
 HERE = Path(__file__).resolve().parent
-PORT = "8815"
+PORT = testenv.free_port()
 RELAY = f"ws://127.0.0.1:{PORT}"
 TOKEN, WTOK = "fanout-test-token", "fanout-test-worker"
 TMP = Path(tempfile.mkdtemp(prefix="clawd-fleet-fanout-"))
 ROSTER = TMP / "roster.json"
 
-ENV = {
-    **os.environ,
-    "FLEET_PORT": PORT,
-    "FLEET_BIND": "127.0.0.1",
-    "FLEET_MOBILE_TOKEN": TOKEN,
-    "FLEET_WORKER_TOKEN": WTOK,
-    "FLEET_WORKER_ALLOW": "",
-    "FLEET_REQUIRE_PASSKEY": "0",
-    # never the box's real files
-    "FLEET_ROSTER_FILE": str(ROSTER),
-    "FLEET_PREFS_FILE": str(TMP / "prefs.json"),
-    "FLEET_SESSIONS_FILE": str(TMP / "sessions.json"),
-    "FLEET_PUSH_SUBS_FILE": str(TMP / "push.json"),
-    "FLEET_PASSKEY_FILE": str(TMP / "passkeys.json"),
-    "FLEET_TODOS_FILE": str(TMP / "todos.json"),
-    "FLEET_TODO_BRIDGE_FILE": str(TMP / "todo-bridge.token"),
-}
+ENV = testenv.env(
+    TMP, PORT,
+    FLEET_MOBILE_TOKEN=TOKEN,
+    FLEET_WORKER_TOKEN=WTOK,
+    FLEET_REQUIRE_PASSKEY="0",
+)
 
 GB = 1073741824
 
@@ -113,7 +102,7 @@ def stats(projects=2, sessions=3, active=1, cpu=12.1, load1=0.97, ram_used=8.02 
 def main():
     proc = subprocess.Popen([sys.executable, "relay.py"], env=ENV, cwd=str(HERE),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     born = time.time()
     checks, socks = [], []
 
@@ -149,6 +138,8 @@ def main():
             got = wait_for(rosters)
             return got[-1]["machines"][0]["stats"] if got else None
 
+        # the join's own roster (no stats yet) must land before the first report
+        wait_for(lambda: any(f["machines"] for f in rosters()))
         # the first report always goes out
         first = loud(stats())
         check("first report reaches the browser", first and first["sessions"] == 3)

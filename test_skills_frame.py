@@ -20,7 +20,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.request
 from pathlib import Path
 from urllib.parse import quote
@@ -28,7 +27,10 @@ from urllib.parse import quote
 import server
 
 HERE = Path(__file__).resolve().parent
-PORT = "8809"
+sys.path.insert(0, str(HERE / "fleet"))
+import testenv  # noqa: E402
+
+PORT = testenv.free_port()
 TOKEN = "frame-test-worker"
 TMP = Path(tempfile.mkdtemp(prefix="clawd-skillsframe-test."))
 BODY = "---\nname: vesta\ndescription: put words on the Vestaboard\n---\nthe how-to\n"
@@ -57,20 +59,12 @@ def ask(frame):
 
 
 def main():
-    env = {
-        **os.environ,
-        "FLEET_PORT": PORT, "FLEET_BIND": "127.0.0.1",
-        "FLEET_MOBILE_TOKEN": "frame-test-mobile", "FLEET_WORKER_TOKEN": TOKEN,
-        "FLEET_REQUIRE_PASSKEY": "0",
-        "FLEET_SKILLS_DIR": str(TMP / "store"),
-        "FLEET_PREFS_FILE": str(TMP / "prefs.json"),
-        "FLEET_SESSIONS_FILE": str(TMP / "sessions.json"),
-        "FLEET_PUSH_SUBS_FILE": str(TMP / "push.json"),
-    }
+    env = testenv.env(TMP, PORT, FLEET_MOBILE_TOKEN="frame-test-mobile",
+                      FLEET_WORKER_TOKEN=TOKEN, FLEET_REQUIRE_PASSKEY="0")
     proc = subprocess.Popen([sys.executable, "relay.py"], env=env,
                             cwd=str(HERE / "fleet"),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.2)
+    testenv.wait_up(proc, PORT)
     # point the proxy's config at OUR relay (env beats fleet/fleet.env)
     os.environ["FLEET_RELAY"] = f"ws://127.0.0.1:{PORT}"
     os.environ["FLEET_WORKER_TOKEN"] = TOKEN
