@@ -2695,10 +2695,38 @@ def _acct_walled(a, fam=None, now=None):
     """True while a CLI-confirmed wall covers a session on `fam`. A wall on
     one model's window (wall_model) leaves the other models free."""
     now = time.time() if now is None else now
+    live = _live_walls(a, now)
+    if live:
+        return "" in live or fam is None or fam in live
     if now >= getattr(a, "walled_until", 0.0):
         return False
     wm = getattr(a, "wall_model", "")
     return not wm or fam is None or fam == wm
+
+
+def _live_walls(a, now=None):
+    """Account `a`'s unexpired walls: {scope: (until, kind)}. Scope "" = the
+    whole pool, else one model family. Each scope keeps its OWN expiry: a
+    Fable weekly wall followed by a 5h wall on the same pool used to merge
+    into "whole pool until the Fable reset", which blocked Opus for days."""
+    now = time.time() if now is None else now
+    walls = getattr(a, "walls", None)
+    # the summary's end is the latest of them all: once it has passed (or
+    # was zeroed by hand) nothing is live
+    if not isinstance(walls, dict) or getattr(a, "walled_until", 0.0) <= now:
+        return {}
+    return {m: (u, k) for m, (u, k) in walls.items() if u > now}
+
+
+def _sync_wall_summary(a, now=None):
+    """Keep the one-wall fields (walled_until / wall_kind / wall_model: the
+    card, the PM, old registries) in step with `walls`: they describe the
+    wall that ends last."""
+    live = _live_walls(a, now)
+    if not live:
+        return
+    m, (u, k) = max(live.items(), key=lambda kv: (kv[1][0], kv[0] == ""))
+    a.walled_until, a.wall_kind, a.wall_model = u, k, m
 
 
 def _acct_routable(a, fam=None):
@@ -3211,7 +3239,7 @@ class Account:
 
     def __init__(self, name, config_dir="", email="", org="", org_name="",
                  tier="", ready=False, created=0.0, usage=None, fable_seen=0.0,
-                 walled_until=0.0, wall_kind="", wall_model=""):
+                 walled_until=0.0, wall_kind="", wall_model="", walls=None):
         self.name = name
         self.config_dir = config_dir
         self.email = email
@@ -3231,6 +3259,17 @@ class Account:
         self.wall_kind = wall_kind or ""         # "session" | "weekly" (expiry source)
         self.wall_model = wall_model or ""       # "" = whole pool; "fable" = only that
                                                  # model's window is full (others run)
+        # One expiry per scope ("" = whole pool, else a model family); the
+        # three fields above are the summary of the one that ends last.
+        self.walls = {}
+        for m, v in (walls or {}).items():
+            try:
+                self.walls[str(m)] = (float(v[0]), str(v[1] or ""))
+            except (TypeError, ValueError, IndexError):
+                pass
+        if not self.walls and self.walled_until > time.time():
+            self.walls[self.wall_model] = (self.walled_until, self.wall_kind)
+        _sync_wall_summary(self)
         self.error = ""                          # last poll error (in-memory)
         self.broken = False                      # ready but credentials now refused →
                                                  # excluded from routing until re-sign-in
@@ -3255,6 +3294,7 @@ class Account:
                 "walled_until": self.walled_until,
                 "wall_kind": self.wall_kind,
                 "wall_model": self.wall_model,
+                "walls": {m: [u, k] for m, (u, k) in _live_walls(self).items()},
                 "created": self.created, "usage": self.usage}
 
     def record_usage(self, pct, windows, now=None):
@@ -3628,10 +3668,14 @@ def _pool_out_of_fable(s):
     CLI-confirmed weekly/model wall (the Fable / spend-cap kind)."""
     mgr = getattr(s, "manager", None)
     acct = getattr(mgr, "accounts", {}).get(getattr(s, "account", "")) if mgr else None
-    return bool(acct and time.time() < getattr(acct, "walled_until", 0.0)
+    if not acct or getattr(s, "ceremony", False):
+        return False
+    live = _live_walls(acct)
+    if live:
+        return any(k == "weekly" and m in ("", "fable") for m, (u, k) in live.items())
+    return bool(time.time() < getattr(acct, "walled_until", 0.0)
                 and getattr(acct, "wall_kind", "") == "weekly"
-                and getattr(acct, "wall_model", "") in ("", "fable")
-                and not getattr(s, "ceremony", False))
+                and getattr(acct, "wall_model", "") in ("", "fable"))
 
 
 class ClaudeEngine(Engine):
@@ -3978,7 +4022,7 @@ class QwenEngine(ClaudeEngine):
             # the non-router spawn path leaves the id empty (codex names its
             # own); claude's CLI wants one handed to it
             s.session_id = str(uuid.uuid4())
-        return [self.bin,
+        argv = [self.bin,
                 ("--resume" if s.resuming else "--session-id"), s.session_id,
                 "--settings", s.settings_path,
                 "--model", QWEN_MODEL,
@@ -3987,6 +4031,13 @@ class QwenEngine(ClaudeEngine):
                 # no MCP servers: each one is more prompt, and a project
                 # .mcp.json would open on an approval screen
                 "--strict-mcp-config"]
+        # A variant that can write (its tools differ from the read-only set)
+        # gets the external project's branch-and-PR rule, like claude does.
+        rule = (getattr(s, "standing_rule", None) or (lambda: ""))() \
+            if self.tools != QWEN_TOOLS else ""
+        if rule:
+            argv += ["--append-system-prompt", rule]
+        return argv
 
     def env(self, s, env):
         env["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] = "1"
@@ -7156,7 +7207,8 @@ class SessionManager:
                 continue
             if e["name"] in unwall:
                 print(f"[accounts] {e['name']} quarantine dropped ({UNWALL_FILE.name})", flush=True)
-                e = {**e, "walled_until": 0.0, "wall_kind": "", "wall_model": ""}
+                e = {**e, "walled_until": 0.0, "wall_kind": "", "wall_model": "",
+                     "walls": {}}
             a = Account(name=e["name"], config_dir=e.get("config_dir", ""),
                         email=e.get("email", ""), org=e.get("org", ""),
                         org_name=e.get("org_name", ""), tier=e.get("tier", ""),
@@ -7165,7 +7217,8 @@ class SessionManager:
                         fable_seen=e.get("fable_seen", 0.0),
                         walled_until=e.get("walled_until", 0.0),
                         wall_kind=e.get("wall_kind", ""),
-                        wall_model=e.get("wall_model", ""))
+                        wall_model=e.get("wall_model", ""),
+                        walls=e.get("walls"))
             if "wall_model" not in e and a.walled_until > time.time():
                 # A wall saved before 12-20 was always whole-pool. If the
                 # only full window is one model's, it was that model's wall.
@@ -7175,6 +7228,7 @@ class SessionManager:
                         and w["used"] >= SUB_HOT}
                 if len(fams) == 1 and None not in fams:
                     a.wall_model = fams.pop()
+                    a.walls = {a.wall_model: (a.walled_until, a.wall_kind)}
             if not a.org_name:
                 # registries predating org_name (and BROKEN logins, whose
                 # token-bound profile fetch can never run) still deserve a
@@ -8001,7 +8055,7 @@ class SessionManager:
         # limit" (5h 3%, 7d 98%) yet was quarantined as a session wall for
         # five hours — two days early. Only a snapshot with no full window
         # (the 09-03 stale-47% case) falls back to the kind the scan read.
-        full, resets, seen, full_fams = [], [], [], set()
+        resets, seen, per = [], [], {}
         for w in (acct.usage or {}).get("windows") or []:
             label = str(w.get("label", "")).lower()
             reset = _parse_reset(w.get("resets"))
@@ -8014,45 +8068,50 @@ class SessionManager:
             if not reset or reset <= now:
                 continue
             if used is not None and used >= SUB_HOT:
-                full.append((reset, label))
-                full_fams.add(_model_family(f"{w.get('key', '')} {label}"))
+                # scope: one model's window walls that model; a plan-wide
+                # window walls the pool. Each scope ends on its OWN reset:
+                # a full 5h window next to a full '7d fable' must not hold
+                # Opus until the Fable reset, days later.
+                scope = _model_family(f"{w.get('key', '')} {label}") or ""
+                if scope not in per or reset > per[scope][0]:
+                    per[scope] = (reset, label)
             if (kind == "weekly" and label.startswith("7d")) \
                     or (kind != "weekly" and label == "5h"):
                 resets.append(reset)
-        if full:
-            reset, label = max(full)
-            kind = "weekly" if label.startswith("7d") else "session"
-            until = reset + WALL_RESET_GRACE
-        elif resets:
-            until = min(resets) + WALL_RESET_GRACE
+        if per:
+            new = {m: (r + WALL_RESET_GRACE,
+                       "weekly" if lb.startswith("7d") else "session")
+                   for m, (r, lb) in per.items()}
         else:
-            until = now + (WALL_WEEKLY_FALLBACK if kind == "weekly"
-                           else WALL_SESSION_FALLBACK)
-        # Only one model's window full (e.g. '7d fable') = that model is
-        # walled; the plan still runs the others. Any plan-wide window full
-        # walls the whole pool. No full window at all (the endpoint lags the
-        # CLI): `model`, the one the CLI's own words named, else the pool.
-        wall_model = (next(iter(full_fams)) if len(full_fams) == 1
-                      and None not in full_fams else "") if full else model
+            # No full window at all (the endpoint lags the CLI): the kind the
+            # scan read, on `model`, the one the CLI's own words named, else
+            # the whole pool.
+            new = {model: ((min(resets) + WALL_RESET_GRACE) if resets else
+                           now + (WALL_WEEKLY_FALLBACK if kind == "weekly"
+                                  else WALL_SESSION_FALLBACK), kind)}
+        until = max(u for u, _ in new.values())
         pool = acct.org or ("\x00solo:" + acct.name)
         with self.lock:
             members = [a for a in self.accounts.values()
                        if (a.org or ("\x00solo:" + a.name)) == pool]
             for a in members:
-                if a.walled_until <= now:        # no live wall: take the new one
-                    a.walled_until, a.wall_kind, a.wall_model = until, kind, wall_model
-                    continue
-                # merge with a live wall: the later expiry, and the wider
-                # scope (two different models, or either whole-pool → whole)
-                if a.wall_model != wall_model:
-                    a.wall_model = ""
-                if until >= a.walled_until:
-                    a.walled_until, a.wall_kind = until, kind
-        print(f"[accounts] {acct.name} pool quarantined"
-              f"{f' for {wall_model} only' if wall_model else ''} after a confirmed "
-              f"{kind} wall until "
-              f"{time.strftime('%m-%d %H:%M:%S', time.localtime(until))}"
-              + (f" ({' · '.join(seen)})" if seen else ""), flush=True)
+                # A second wall on the SAME scope keeps the later end; a wall
+                # on another scope sits beside it and ends on its own clock.
+                walls = _live_walls(a, now)
+                if not walls and a.walled_until > now:   # set by hand / old row
+                    walls[a.wall_model] = (a.walled_until, a.wall_kind)
+                for m, (u, k) in new.items():
+                    if m not in walls or u >= walls[m][0]:
+                        walls[m] = (u, k)
+                a.walls = walls
+                a.walled_until = max(u for u, _ in walls.values())
+                _sync_wall_summary(a, now)
+        what = " + ".join(
+            f"{m or 'every model'} ({k}) until "
+            f"{time.strftime('%m-%d %H:%M:%S', time.localtime(u))}"
+            for m, (u, k) in sorted(new.items()))
+        print(f"[accounts] {acct.name} pool quarantined after a confirmed wall: "
+              f"{what}" + (f" ({' · '.join(seen)})" if seen else ""), flush=True)
         self.save_registry()
         return until
 

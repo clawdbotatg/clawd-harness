@@ -281,6 +281,41 @@ check("a healthy plan is left alone (nothing moved, nothing marked)",
       bm.moved == [] and not gone.broken
       and not getattr(gone, "walled_until", 0.0), f"moves={bm.moved}")
 
+print("\none expiry per model (12-26): a Fable wall, then a 5h wall, same pool:")
+fx = acct("fx", 10.0, "FX", 30 * 60, 3 * 86400)
+fx.usage["windows"][2]["used"] = 100.0           # only '7d fable' is full
+m = manager(fx, sub4)
+u1 = m._mark_pool_walled(fx, "weekly")
+fable_end = server._parse_reset(fx.usage["windows"][2]["resets"]) + server.WALL_RESET_GRACE
+check("the Fable wall covers Fable only",
+      server._acct_walled(fx, "fable") and not server._acct_walled(fx, "opus")
+      and abs(u1 - fable_end) < 1)
+fx.usage["windows"][0]["used"] = 100.0           # now the 5h window fills too
+m._mark_pool_walled(fx, "session")
+five_end = server._parse_reset(fx.usage["windows"][0]["resets"]) + server.WALL_RESET_GRACE
+check("both walls are live: Opus is blocked while the 5h window is full",
+      server._acct_walled(fx, "opus") and server._acct_walled(fx, "fable"))
+check("Opus is free again at the 5h reset, not the Fable one",
+      not server._acct_walled(fx, "opus", five_end + 1)
+      and server._acct_walled(fx, "fable", five_end + 1)
+      and not server._acct_walled(fx, "fable", fable_end + 1))
+check("the summary fields describe the wall that ends last",
+      abs(fx.walled_until - fable_end) < 1 and fx.wall_model == "fable"
+      and fx.wall_kind == "weekly")
+row = fx.to_registry()
+back = server.Account(name="fx", org="FX", usage=row["usage"],
+                      walled_until=row["walled_until"], wall_kind=row["wall_kind"],
+                      wall_model=row["wall_model"], walls=row["walls"])
+check("both walls survive the registry",
+      server._acct_walled(back, "opus") and server._acct_walled(back, "fable")
+      and not server._acct_walled(back, "opus", five_end + 1))
+old = server.Account(name="o", org="O", walled_until=NOW + 600, wall_kind="weekly",
+                     wall_model="fable")
+check("a registry row from before (no `walls`) still reads as its one wall",
+      server._acct_walled(old, "fable") and not server._acct_walled(old, "opus"))
+old.walled_until = 0
+check("zeroing the summary clears every wall", not server._acct_walled(old, "fable"))
+
 print()
 if FAILED:
     print(f"FAILED: {len(FAILED)} — {FAILED}")

@@ -46,6 +46,13 @@ def main():
     check("write mode: every tool, no prompts",
           wa[wa.index("--tools") + 1] == "default" and "bypassPermissions" in wa, wa)
     check("write mode is private and unrouted too", w.private and not w.routes_accounts)
+    ext = lambda: types.SimpleNamespace(resuming=False, session_id="", settings_path="/x",
+                                        standing_rule=lambda: "RULE")
+    wa = w.argv(ext())
+    check("write mode in an external project carries the branch-and-PR rule",
+          wa[wa.index("--append-system-prompt") + 1] == "RULE", wa)
+    check("read mode does not (it cannot write)",
+          "--append-system-prompt" not in eng.argv(ext()))
     check("no MCP servers", "--strict-mcp-config" in a, a)
     s.resuming = True
     check("resume reuses the id", eng.argv(s)[1:3] == ["--resume", s.session_id])
