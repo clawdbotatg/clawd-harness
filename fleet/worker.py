@@ -592,7 +592,9 @@ class Worker:
         session blocks on the user (waiting=true — a permission prompt, plan
         approval, or an AskUserQuestion). Deliberately NOT on routine turn-completion
         (Stop), which floods the session you're actively chatting in. Fires once per
-        block (the false→true transition); per-session throttle collapses bursts."""
+        block (the false→true transition); per-session throttle collapses bursts:
+        a block inside NOTIFY_THROTTLE of the last alert rings late, when the
+        throttle ends, if the session is still blocked then — never dropped."""
         if not self.push_subs or not (self.vapid and self.vapid.can_send):
             return
         cid = frame.get("cid")
@@ -603,11 +605,32 @@ class Worker:
         if not fire:
             return
         now = time.time()
-        if now - st["last"] < NOTIFY_THROTTLE:
+        wait = NOTIFY_THROTTLE - (now - st["last"])
+        if wait > 0:
+            if not st.get("late"):       # one late alert per session at a time
+                st["late"] = True
+                t = threading.Timer(wait, self._notify_late, args=(cid,))
+                t.daemon = True
+                t.start()
             return
         st["last"] = now
         payload = self._push_payload(cid)
         threading.Thread(target=self._send_push_all, args=(payload,), daemon=True).start()
+
+    def _notify_late(self, cid):
+        """The throttle ended for an alert maybe_notify held back: send it now,
+        unless the session stopped waiting in the meantime."""
+        try:
+            st = self._notify.get(cid)
+            if not st:
+                return
+            st["late"] = False
+            if not st["waiting"]:
+                return
+            st["last"] = time.time()
+            self._send_push_all(self._push_payload(cid))
+        except Exception as e:
+            print(f"{ts()} [worker {self.machine}] late notify failed: {e}", flush=True)
 
     def maybe_notify_accounts(self, frame):
         """Ring the phone when a subscription LOGIN needs a hand (2026-09-06:
@@ -1125,11 +1148,18 @@ class Worker:
             try:
                 link.connect()
             except Exception as e:
-                self.reply(mobile_id,
-                           {"type": "error", "error": f"no local harness: {e}"})
-                return None
-            self.links[mobile_id] = link
-            return link
+                err = {"type": "error", "error": f"no local harness: {e}"}
+            else:
+                self.links[mobile_id] = link
+                return link
+        # Sent like HarnessLink's own errors: sealed for a viewer (the page
+        # drops plaintext on an open channel), plain for the PM. Outside
+        # links_lock — reply_enc can expire the channel, and that takes the lock.
+        if mobile_id == CTL_IDENT:
+            self.reply(mobile_id, err)
+        else:
+            self.reply_enc(mobile_id, err)
+        return None
 
     def drop_mobile(self, mobile_id):
         with self.links_lock:
@@ -1386,7 +1416,8 @@ class Worker:
     def update_watch_loop(self):
         """Exec a fresh copy of ourselves when the code on disk changes (git pull).
         Settle first (a pull touches several files over a moment), then wait for a
-        lull — no mobile holding a harness link through us — before restarting;
+        lull — no mobile holding a harness link through us (the PM's link
+        doesn't count) — before restarting;
         after RESTART_MAX_WAIT restart anyway. execve keeps the same pid contract
         with launchd/systemd, and viewers silently resume off persisted material."""
         baseline = self._watch_mtimes()
@@ -1410,7 +1441,8 @@ class Worker:
             if now - stable_since < RESTART_SETTLE:
                 continue
             with self.links_lock:
-                busy = bool(self.links)
+                # the PM's standing link is not a person watching: don't wait on it
+                busy = any(k != CTL_IDENT for k in self.links)
             if busy and now - changed_at < RESTART_MAX_WAIT:
                 continue
             print(f"{ts()} [worker {self.machine}] restarting to pick up new code"

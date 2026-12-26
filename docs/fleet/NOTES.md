@@ -210,7 +210,7 @@ Corollary directions baked into the design:
   plus `HARNESS_WS` / `HARNESS_TOKEN` (worker → local harness).
 
 ## Live deployment (the AWS box)
-- Host: `ssh zkllmapi` (Ubuntu, public IP 174.129.67.164). **Shared, in
+- Host: `ssh zkllmapi` (Ubuntu). **Shared, in
   production** — also runs conclave.larv.ai, media streaming (mediamtx),
   backend.zkllmapi.com. Touch nginx carefully; only add vhosts, never edit
   others'. Always `nginx -t` before reload.

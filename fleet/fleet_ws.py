@@ -96,13 +96,30 @@ def _read_exact(rfile, n):
 MAX_MESSAGE = 64 * 1024 * 1024
 
 
+def _park(rfile, part):
+    """Keep (or clear) a half-read message on its reader. False if it can't."""
+    try:
+        rfile._ws_partial = part
+        return True
+    except Exception:
+        return False
+
+
 def ws_read_message(rfile, max_len=MAX_MESSAGE):
     """Read one full message (reassembling fragments). Returns (kind, bytes) where
     kind is a text/binary opcode int, or "close"/"ping"/"pong"; None on EOF —
     or when a frame (or the fragments so far) would exceed `max_len`: the
-    link is treated as gone rather than read further."""
-    payload = b""
-    msg_opcode = None
+    link is treated as gone rather than read further.
+
+    A control frame may land between the fragments of one message (RFC 6455
+    §5.4). It is still returned to the caller (who answers a ping), and the
+    fragments read so far are parked on `rfile` so the next call carries on
+    with the same message instead of dropping it."""
+    payload, msg_opcode = b"", None
+    part = getattr(rfile, "_ws_partial", None)
+    if part:
+        payload, msg_opcode = part
+        _park(rfile, None)
     while True:
         hdr = _read_exact(rfile, 2)
         if hdr is None:
@@ -132,10 +149,14 @@ def ws_read_message(rfile, max_len=MAX_MESSAGE):
             chunk = bytes(chunk[i] ^ mask[i % 4] for i in range(len(chunk)))
         if opcode == 0x8:
             return ("close", chunk)
-        if opcode == 0x9:
-            return ("ping", chunk)
-        if opcode == 0xA:
-            return ("pong", chunk)
+        if opcode in (0x9, 0xA):
+            if msg_opcode is not None:
+                # mid-message: keep the fragments for the next call. A reader
+                # that can't hold them (no attributes) skips the control frame
+                # and keeps assembling — never drops the message.
+                if not _park(rfile, (payload, msg_opcode)):
+                    continue
+            return ("ping" if opcode == 0x9 else "pong", chunk)
         if opcode != 0x0:
             msg_opcode = opcode
         payload += chunk
@@ -155,6 +176,11 @@ def client_connect(url, extra_headers=None, timeout=15):
     `url` is ws(s)://host:port/path?query. Extra HTTP headers (e.g. an auth
     token, though we pass that in the query for parity with the harness) go in
     `extra_headers`. Raises on a non-101 response.
+
+    `timeout` bounds every step up to the end of the handshake (TCP connect,
+    TLS, the wait for the reply): an uplink that dies in that window raises
+    instead of blocking the caller for good. The socket is handed back in
+    blocking mode, as before — callers that want a read timeout set their own.
     """
     u = urlparse(url)
     if u.scheme not in ("ws", "wss", "http", "https"):
@@ -166,9 +192,24 @@ def client_connect(url, extra_headers=None, timeout=15):
     if u.query:
         path += "?" + u.query
     sock = socket.create_connection((host, port), timeout=timeout)
-    if tls:
-        sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
-    sock.settimeout(None)
+    try:
+        if tls:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        sock.settimeout(timeout)
+        rfile = _client_handshake(sock, host, port, path, extra_headers)
+        sock.settimeout(None)
+        wfile = sock.makefile("wb")
+    except BaseException:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        raise
+    return sock, rfile, wfile
+
+
+def _client_handshake(sock, host, port, path, extra_headers):
+    """Send the upgrade request and read the reply. Returns the read file."""
     key = base64.b64encode(os.urandom(16)).decode()
     lines = [
         f"GET {path} HTTP/1.1",
@@ -191,11 +232,9 @@ def client_connect(url, extra_headers=None, timeout=15):
             if h in (b"\r\n", b"", b"\n"):
                 break
             rest += h
-        sock.close()
         raise ConnectionError(f"handshake failed: {status.strip()!r} {rest!r}")
     while True:  # skip remaining response headers
         h = rfile.readline()
         if h in (b"\r\n", b"", b"\n"):
             break
-    wfile = sock.makefile("wb")
-    return sock, rfile, wfile
+    return rfile

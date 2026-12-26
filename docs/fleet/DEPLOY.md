@@ -54,7 +54,7 @@ Watch it: `journalctl -u clawd-fleet-pull -f`. Disable:
 `sudo systemctl disable --now clawd-fleet-pull.timer`.
 
 ## The box (relay backend)
-- Host: `ssh zkllmapi` (Ubuntu, `174.129.67.164`). **Shared/production** — also runs
+- Host: `ssh zkllmapi` (Ubuntu). **Shared/production** — also runs
   conclave, mediamtx, etc. Touch nginx carefully; `nginx -t` before any reload.
 - Relay: `wss://h.atg.link` → nginx → `127.0.0.1:8788`. Cert via certbot (auto-renew).
   Code at `~/clawd-harness` — a **git checkout** of `clawdbotatg/clawd-harness` (public,
@@ -89,9 +89,9 @@ worker token, and add its `--machine` id to `FLEET_WORKER_ALLOW` on the box.
 
 **Workers self-restart on code updates.** The harness's auto-pull refreshes the
 checkout, and the worker watches its own import surface (`worker.py`, `e2e.py`,
-`fleet_ws.py`, `webauthn.py`, `webpush.py`, `sysstats.py`, `buildinfo.py`): on an mtime change it
+`fleet_ws.py`, `webauthn.py`, `webpush.py`, `sysstats.py`, `buildinfo.py`, `projkey.py`): on an mtime change it
 waits for the pull to settle (~90s) and for no viewer to be attached (forced after
-30 min), then `execv`s itself. Viewers re-attach with a silent E2E resume — no
+30 min; the PM's own link is not a viewer and never holds it), then `execv`s itself. Viewers re-attach with a silent E2E resume — no
 passkey. This closed the gap where worker fixes shipped in git but every box kept
 running stale code until someone bounced the daemon (the 2026-07 passkey storms
 outlived their own fix that way). Opt out per box with `FLEET_SELF_RESTART=0`.

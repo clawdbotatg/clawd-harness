@@ -9,7 +9,7 @@ way, see [`ARCHITECTURE.md`](ARCHITECTURE.md).
 |---|---|
 | Public relay | **`wss://h.atg.link/ws`** (TLS via Let's Encrypt, auto-renew) |
 | Mobile UI | **`https://h.atg.link`** — relay serves `index.html` at `/`. Passkey sign-in; add `?t=<MOBILE_TOKEN>` only if the relay runs without `FLEET_PASSKEY_ONLY` ([`DEPLOY.md`](DEPLOY.md) → Auth) |
-| AWS box | **`clawd-nerve-cord`** (the lobster's central spine — the one always-on box that relays signals to the fleet *and* hosts the AI/PM brain). Reached via `ssh zkllmapi` (the ssh alias + the `zkllmapi.com` domain are unchanged). Ubuntu 24.04, user `ubuntu`, public IP `174.129.67.164` |
+| AWS box | **`clawd-nerve-cord`** (the lobster's central spine — the one always-on box that relays signals to the fleet *and* hosts the AI/PM brain). Reached via `ssh zkllmapi` (the ssh alias + the `zkllmapi.com` domain are unchanged). Ubuntu 24.04, user `ubuntu` |
 | Relay process | systemd `clawd-fleet-relay` → `python3 relay.py`, bound `127.0.0.1:8788` |
 | Relay-node worker | systemd `clawd-fleet-worker` → machine id `clawd-nerve-cord`, started `--kind relay`. No harness behind it — it registers purely so the **hub shows on the roster** as a muted, non-drivable infra card. Don't expect projects/sessions from it. |
 | Laptop proxy worker | launchd `com.clawd.fleet-worker` → machine id `austin-laptop`, bridges to the laptop's harness (`ws://127.0.0.1:8787`) |

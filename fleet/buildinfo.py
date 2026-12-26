@@ -20,7 +20,7 @@ import hashlib
 # this tuple). buildinfo.py is in the list: a change to the hashing itself must
 # also roll the fleet.
 WATCH = ("worker.py", "e2e.py", "fleet_ws.py", "webauthn.py",
-         "webpush.py", "sysstats.py", "buildinfo.py")
+         "webpush.py", "sysstats.py", "buildinfo.py", "projkey.py")
 
 # The passkey cadence (seconds). fleet/test_passkey_ttl.py pins the four code
 # defaults to this; shipcheck pins every RUNNING worker to it.

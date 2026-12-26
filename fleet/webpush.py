@@ -176,13 +176,14 @@ class VapidKeys:
                     encoding = "aes128gcm"
                 except Exception:
                     body, encoding = b"", None     # degrade to a bodyless tickle
-        req = urllib.request.Request(endpoint, data=body, method="POST")
-        req.add_header("Authorization", self._auth_header(endpoint))
-        req.add_header("TTL", str(ttl))
-        req.add_header("Content-Length", str(len(body)))
-        if encoding:
-            req.add_header("Content-Encoding", encoding)
         try:
+            # inside the try: a subscription with a bad endpoint must not raise
+            req = urllib.request.Request(endpoint, data=body, method="POST")
+            req.add_header("Authorization", self._auth_header(endpoint))
+            req.add_header("TTL", str(ttl))
+            req.add_header("Content-Length", str(len(body)))
+            if encoding:
+                req.add_header("Content-Encoding", encoding)
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status
         except urllib.error.HTTPError as e:
