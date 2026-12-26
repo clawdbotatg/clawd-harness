@@ -66,6 +66,9 @@ n: where it goes.
   wins. Names are often misheard, so match by sound too. Otherwise match on what the
   project's recent sessions are working on. Prefer the main project over a worktree or
   test copy of it.
+  A project named after a device of his ("watch") owns that device: changing what is on
+  it, its buttons or its face, and new apps for it, all go there, even if another project
+  has worked on it.
 - null: nothing fits.
 sure: true only if you would bet on it. Work starts right away on true; on false he is
 asked. If two places fit about equally, false.
