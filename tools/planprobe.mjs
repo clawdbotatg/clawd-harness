@@ -35,7 +35,9 @@ const page = await browser.newPage({ viewport: { width: 1200, height: 700 } });
 await page.goto(`http://127.0.0.1:${PORT}/?t=${token}`, { waitUntil: 'networkidle', timeout: 15000 });
 await page.waitForTimeout(1500);
 
-const out = await page.evaluate(() => {
+// A busy machine can finish the page's own first navigation after the pause
+// above, which kills the evaluate. Wait for the page to settle and try again.
+const render = () => page.evaluate(() => {
   const now = Date.now() / 1000;
   const fake = {
     heart: { codex: { engine: 'codex', status: 'ready', email: 'a@example.com',
@@ -63,6 +65,17 @@ const out = await page.evaluate(() => {
     headline: card ? (card.querySelector('.abig') || {}).textContent : null,
   };
 });
+let out;
+for (let i = 0; ; i++) {
+  try {
+    await page.waitForFunction(() => typeof renderCodexPlanCard === 'function', null, { timeout: 15000 });
+    out = await render();
+    break;
+  } catch (e) {
+    if (i >= 4 || !/context was destroyed|navigation/i.test(String(e))) throw e;
+    await page.waitForTimeout(1000);
+  }
+}
 console.log(JSON.stringify(out, null, 1));
 await browser.close();
 // one pooled card (both machines share an email), a window bar, and a

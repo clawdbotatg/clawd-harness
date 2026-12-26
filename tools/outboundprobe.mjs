@@ -62,7 +62,9 @@ try {
   await browser.close(); process.exit(2);
 }
 await page.waitForTimeout(2000);
-
+// On a busy machine the tab strip can paint after the pause: wait for it before
+// calling this a harness with no tabs.
+await page.waitForSelector('#sessionbar .stab', { timeout: 15000 }).catch(() => {});
 
 const tabs = () => page.evaluate(() => [...document.querySelectorAll('#sessionbar .stab')].map(t => t.title));
 const before = await tabs();
