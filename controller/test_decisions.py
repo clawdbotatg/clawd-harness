@@ -62,8 +62,10 @@ def main():
             failures.append(name)
 
     mock = MockHarness(0).start()
-    c_ans = mock.state.add_session(title="tax export", status="blocked",
-                                   waiting=True, blocked_on="CSV or PDF?")
+    # asked in plain text (not on a menu): a typed answer is the right reply
+    c_ans = mock.state.add_session(title="tax export", blocked_on="CSV or PDF?")
+    c_menu = mock.state.add_session(title="rm -rf?", status="blocked",
+                                    waiting=True, blocked_on="Allow Bash?")
     c_close = mock.state.add_session(title="old spike", blocked_on="keep this?")
     c_leave = mock.state.add_session(title="slow refactor", blocked_on="merge now?")
     c_doc = mock.state.add_session(title="shipped feature", blocked_on="anything else?")
@@ -78,7 +80,7 @@ def main():
     guard = Guard(autonomy="readonly")
     store = DecisionStore(dpath)
     verbs = Verbs(World(clients, ledger), ledger, clients, guard, decisions=store)
-    _wait(lambda: client.connected and len(client.sessions) == 6, what="client state")
+    _wait(lambda: client.connected and len(client.sessions) == 7, what="client state")
     sess = lambda cid: next((s for s in client.state()["sessions"] if s["cid"] == cid), None)
     ids = {}
 
@@ -113,6 +115,24 @@ def main():
         assert not again["ok"] and again["card"]["state"] == "answered", again
         assert sess(c_ans), "a second press must not close an answered session"
     check("Custom response: the text reaches that session; one press only", t_answer)
+
+    def t_answer_on_menu():
+        # The session is on a permission menu: typed text would land in the
+        # menu and its Enter could accept the highlighted "Yes".
+        did = verbs.present_decisions([{"machine": "self", "cid": c_menu,
+                                        "question": "Allow the delete?"}])["presented"][0]["id"]
+        r = verbs.decide(did, "answer", "no, don't")
+        assert not r["ok"] and r["card"]["state"] == "open", r
+        assert r["error"] == "session is on a menu — open it and answer there", r
+        time.sleep(0.3)
+        s = sess(c_menu)
+        assert s["waiting"] and not s.get("lastAnswer") and not s.get("promptCount"), s
+        # off the menu, the same card takes the text
+        mock.state.set_session(c_menu, waiting=False, status="idle", blocked_on="")
+        _wait(lambda: not sess(c_menu)["waiting"], what="the menu to clear")
+        r = verbs.decide(did, "answer", "no, don't")
+        assert r["ok"] and r["card"]["state"] == "answered", r
+    check("Custom response is refused while the session is on a menu", t_answer_on_menu)
 
     def t_close_undo():
         r = verbs.decide(ids[c_close], "close")

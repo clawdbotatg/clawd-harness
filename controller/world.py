@@ -96,6 +96,8 @@ class World:
                **engine_tag(s), **tasks_tag(s)}   # ☰ `left` = the session's own open tasks
         if s.get("bg"):
             out["bg"] = s["bg"]           # which kind of background work
+        if s.get("private"):
+            out["private"] = True         # 🏠 text stays on its machine (privacy.py)
         if s.get("pinned"):
             # parked on the 📌 board: done-but-unverified, not idle work going
             # undone. Reading a pin as "nobody is driving this" is wrong.

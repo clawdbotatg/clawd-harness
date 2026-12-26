@@ -168,6 +168,13 @@ AskUserQuestion's options ride in its `tool_use` event) or `peek_screen` (a
 de-ANSI'd render of the live terminal, for TUI dialogs that never reach the
 transcript; the `screen` WS frame).
 
+**Text never goes into a menu (2026-12).** `ask`, `assign(existing=…)` and a
+card's Custom response refuse a session whose `waiting` flag is set (status
+`blocked`): "session is on a menu — open it and answer there". Typed text
+would land in the menu and its Enter could accept the highlighted "Yes".
+`answer_prompt` is the one path that writes to a waiting session.
+`Verbs._on_menu`; `test_controller.py`, `test_decisions.py`.
+
 ### Retrieval verbs (the 2026-08 senses rebuild)
 
 The original read surface (bare `get_world` + `session_digest`) collapsed at
@@ -322,6 +329,29 @@ No wire change. Guarded by `controller/test_pm_visibility.py`; the real
 relay/worker path (prefs reach the controller, `closed` + `reopen` ride the
 bridge) by `controller/test_relay_fleet.py`.
 
+### 🏠 Private sessions are hidden from the PM (2026-12)
+
+The PM is a cloud model. A session on a private engine (`engine: "qwen"`,
+server.py `QwenEngine.private`) keeps its text on its machine, so the PM gets
+none of it. The fence is in the two fleet clients (`controller/privacy.py`,
+mixed into `HarnessClient` and `RelayMachine`), below World, Verbs, the
+autopilot, voice and the cards:
+
+- `state()` hands out a private session (and a private closed row) with an
+  allowlist of fields: cid, pid, engine, status/busy/waiting, clocks, pin, task
+  counts. Title is "🏠 private session", plus `private: true`. A new harness
+  field stays hidden until it is added to the allowlist.
+- Hook frames lose their `data` before `last_answer` and the Reactor see
+  them, so "it went blocked" still fires and nothing it said rides along. A
+  hook for a session with no row yet is scrubbed too.
+- `transcript_tail`, `peek_screen` and `session_digest` return
+  `private: true` and no text; the first two never ask the machine. `find`
+  drops search hits from private sessions.
+- Writes to a private session are not fenced. The PM can't spawn one
+  (`ENGINES` is claude and codex).
+
+Tests: `python3 -m controller.test_private`.
+
 ---
 
 ### Needs-you cards (2026-12)
@@ -334,7 +364,7 @@ draws one card per session with four buttons:
 
 | button | what `POST /api/decision` does | card state |
 |---|---|---|
-| Custom response | sends the typed text to the session (like `ask`) | `answered` + the text |
+| Custom response | sends the typed text to the session (like `ask`). Refused while the session is on a menu; the card stays `open`. | `answered` + the text |
 | Close and ignore | closes the session; **undo** reopens it from the closed history | `closed` |
 | Document and close | the 📑 wrap path (`wrap_session`): the session writes its HANDOFF file and closes itself. A harness refusal leaves the card `open` with the reason. | `documenting`, then `documented` once the session is gone (**undo** reopens it). If the arm lapses and the session is still there, back to `open` with a `note`. |
 | Leave open | nothing; the session is left out of sweeps for 3 days, or until he prompts it or its `blocked_on` changes | `left` |
@@ -564,6 +594,11 @@ whole stack is proud of being pure stdlib, disk-as-source-of-truth. So:
 - **Phase 4 — Telegram front-end** ✅. `telegram.py` — allowlisted, stdlib,
   routes messages to the same brain and lets the Reactor push `blocked` alerts to
   your phone. Enabled by setting `CONTROLLER_TELEGRAM_TOKEN` (a dedicated bot).
+  An empty `CONTROLLER_TELEGRAM_ALLOW` means no bridge (one log line; the rest
+  of the PM starts). The update offset is saved to
+  `~/.clawd-controller/telegram.json` before a turn runs, so a restart
+  mid-turn never runs an order twice; on boot the chat is told "a restart
+  interrupted: … — send it again".
 - **Phase 5 — senses + reliability rebuild (2026-08)** ✅. Root causes from the
   live box, fixed structurally:
   - **The world-flap bug**: `claude -p` spawns `python3 -m controller mcp` per

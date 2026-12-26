@@ -245,7 +245,8 @@ def main(argv):
         if config.TELEGRAM_TOKEN:
             from .telegram import TelegramBridge
             tg = TelegramBridge(config.TELEGRAM_TOKEN, config.TELEGRAM_ALLOW, router,
-                                turn_lock=turn_lock).start()
+                                turn_lock=turn_lock,
+                                state_path=config.TELEGRAM_STATE_PATH).start()
 
         # -- autopilot: reactor events → budgeted PM turns -------------------
         # Turns land in a dedicated "🤖 autopilot" thread so every decision it

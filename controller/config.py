@@ -155,6 +155,10 @@ ESCALATIONS_PATH = os.path.expanduser(
 # is a comma-separated list of Telegram user ids permitted to drive the PM (for a
 # private chat the user id IS the chat id, so it's also the push target).
 TELEGRAM_TOKEN = cfg("CONTROLLER_TELEGRAM_TOKEN", "")
+# The update offset + the message whose turn is running (telegram.py), so a
+# restart mid-turn neither re-runs an order nor drops it without a word.
+TELEGRAM_STATE_PATH = os.path.expanduser(
+    cfg("CONTROLLER_TELEGRAM_STATE", "~/.clawd-controller/telegram.json"))
 TELEGRAM_ALLOW = [x.strip() for x in cfg("CONTROLLER_TELEGRAM_ALLOW", "672968601").split(",") if x.strip()]
 
 

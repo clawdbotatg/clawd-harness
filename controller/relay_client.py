@@ -17,6 +17,7 @@ import time
 import uuid
 
 from . import refusals
+from .privacy import PrivateFence, scrub_closed, scrub_session
 from .wsclient import client_connect, ws_read_message, ws_send
 
 # Relay PING_EVERY is 20s; consider the link wedged after ~3 missed pings.
@@ -31,7 +32,7 @@ KEEPALIVE_EVERY = 20.0
 REFUSAL_WAIT = 2.5
 
 
-class RelayMachine:
+class RelayMachine(PrivateFence):
     """One fleet machine, driven through the relay. Same surface as HarnessClient."""
 
     def __init__(self, machine_id, fleet):
@@ -73,6 +74,7 @@ class RelayMachine:
                     self._reopen_err = msg.get("error") or "refused"
                     self._focus_event.set()
             elif t == "hook":
+                msg = self._fence_hook(msg)  # 🏠 a private session's text stops here
                 if msg.get("event") == "Stop":
                     self.last_answer[msg.get("cid")] = (msg.get("data") or {}).get("last", "")
             elif t == "focus":
@@ -151,12 +153,17 @@ class RelayMachine:
             slot["ev"].set()
 
     def search(self, q, scope="all", limit=20):
-        return self.request({"type": "search", "q": q, "scope": scope, "limit": limit})
+        return self._fence_search(
+            self.request({"type": "search", "q": q, "scope": scope, "limit": limit}))
 
     def transcript_tail(self, cid, n=30, chars=400):
+        if self.is_private_cid(cid):         # 🏠 never asked for, never held
+            return self._private_reply(cid, events=[])
         return self.request({"type": "transcriptTail", "cid": cid, "n": n, "chars": chars})
 
     def screen(self, cid, chars=1500):
+        if self.is_private_cid(cid):
+            return self._private_reply(cid, text="")
         return self.request({"type": "screen", "cid": cid, "chars": chars})
 
     def close_session(self, cid):
@@ -206,13 +213,14 @@ class RelayMachine:
             return {"machine": self.machine_id, "connected": self.connected, "boot": None,
                     "synced": self.synced,
                     "projects": [dict(p) for p in self.projects.values()],
-                    "sessions": [dict(s) for s in self.sessions.values()],
-                    "last_answer": dict(self.last_answer),
+                    "sessions": [scrub_session(s) for s in self.sessions.values()],
+                    "last_answer": {k: v for k, v in self.last_answer.items()
+                                    if not self.is_private_cid(k)},
                     "accounts": dict(self.accounts),
                     # fleet irons live on the RELAY, not per machine — see
                     # RelayFleet.irons_state; this key stays empty here
                     "irons": [],
-                    "closed": [dict(r) for r in self.closed]}
+                    "closed": [scrub_closed(r) for r in self.closed]}
 
 
 class RelayFleet:
@@ -384,6 +392,8 @@ class RelayFleet:
             with self._lock:
                 mm = self.machines.get(mid)
             if mm:
+                if msg.get("type") == "hook":
+                    msg = mm._fence_hook(msg)    # 🏠 before the Reactor sees it
                 mm._handle(msg)
                 if msg.get("type") == "hook":
                     self.on_hook(mid, msg)

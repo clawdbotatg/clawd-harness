@@ -10,14 +10,19 @@ configured token is already polled elsewhere, Telegram returns 409 — we detect
 that, log it, and stop (rather than spin or disrupt the other consumer). Point
 CONTROLLER_TELEGRAM_TOKEN at a bot that isn't otherwise in use.
 """
+import hashlib
 import html
 import json
+import os
 import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+STATE_MAX_AGE_S = 48 * 3600     # Telegram keeps an unconfirmed update for 24 h
 
 
 def _md_to_html(text):
@@ -62,8 +67,13 @@ def _chunks(text, size=3800):
 
 class TelegramBridge:
     def __init__(self, token, allow_ids, router, base_url="https://api.telegram.org",
-                 turn_lock=None):
+                 turn_lock=None, state_path=None):
         self.token = token
+        # Where the update offset (and the message whose turn is running) is
+        # kept. Written BEFORE a turn runs, so a restart mid-turn can't make
+        # Telegram hand the same order over again. None = memory only (tests).
+        self.state_path = state_path
+        self._pending = None
         # The ONE lock every brain turn holds (HTTP chat, autopilot). Telegram
         # used to call the router bare, so a phone message could interleave
         # with another turn and repoint the shared conversation mid-flight.
@@ -73,6 +83,7 @@ class TelegramBridge:
         self.base = f"{base_url}/bot{token}"
         self.offset = 0
         self._stop = False
+        self._load_state()
         self._chat_ids = set(self.allow)     # DMs: user id == chat id; seed from allowlist
 
     # -- Telegram Bot API ------------------------------------------------------
@@ -110,14 +121,65 @@ class TelegramBridge:
         return any([self._send(c, text) for c in list(self._chat_ids)])
 
     # -- lifecycle -------------------------------------------------------------
+    # -- offset + in-flight message, on disk ---------------------------------------
+    def _load_state(self):
+        """Only a fresh file for THIS bot counts: update ids belong to one
+        bot, Telegram redelivers for a day at most, and after a quiet week it
+        may restart the ids anywhere — an old offset could then hide new
+        messages."""
+        try:
+            with open(self.state_path) as f:
+                st = json.load(f)
+            if st.get("bot") != self._bot_key() \
+                    or time.time() - float(st.get("at") or 0) > STATE_MAX_AGE_S:
+                return
+            self.offset = int(st.get("offset") or 0)
+            self._pending = st.get("pending") or None
+        except (OSError, TypeError, ValueError, AttributeError):
+            pass
+
+    def _bot_key(self):
+        return hashlib.sha256(self.token.encode()).hexdigest()[:12]
+
+    def _save_state(self):
+        if not self.state_path:
+            return
+        try:
+            tmp = self.state_path + ".tmp"
+            os.makedirs(os.path.dirname(self.state_path) or ".", exist_ok=True)
+            with open(tmp, "w") as f:
+                json.dump({"bot": self._bot_key(), "at": time.time(),
+                           "offset": self.offset, "pending": self._pending}, f)
+            os.replace(tmp, self.state_path)
+        except OSError as e:
+            print(f"[telegram] could not save state: {e}", flush=True)
+
+    def _tell_interrupted(self):
+        """A message was taken but its turn never finished (the PM restarted
+        mid-turn). It will not run again by itself, so say so once."""
+        p, self._pending = self._pending, None
+        if not p:
+            return
+        if str(p.get("chat")) in self._chat_ids:
+            self._send(p["chat"], "⚠️ a restart interrupted: "
+                       f"{(p.get('text') or '')[:80]} — send it again")
+        self._save_state()
+
     def start(self):
+        if not self.allow:
+            # An empty allowlist used to mean ANYONE who found the bot could
+            # drive the PM. Now it means no bridge.
+            print("[telegram] CONTROLLER_TELEGRAM_ALLOW is empty — bridge not "
+                  "started. Set it to your Telegram user id.", flush=True)
+            return self
         try:
             me = self.get_me()
             who = (me.get("result") or {}).get("username", "?")
-            print(f"[telegram] connected as @{who}; allow={sorted(self.allow) or 'ANY'}", flush=True)
+            print(f"[telegram] connected as @{who}; allow={sorted(self.allow)}", flush=True)
         except Exception as e:
             print(f"[telegram] getMe failed ({e}) — bridge not started", flush=True)
             return self
+        self._tell_interrupted()
         threading.Thread(target=self._poll, daemon=True, name="tg-poll").start()
         return self
 
@@ -139,7 +201,12 @@ class TelegramBridge:
                 time.sleep(3)
                 continue
             for upd in resp.get("result", []):
+                # Taken = done, before anything runs: at most once. (Telegram
+                # only forgets an update when a later getUpdates carries the
+                # higher offset — after the turn — so the file is what makes a
+                # restart skip it.)
                 self.offset = upd["update_id"] + 1
+                self._save_state()
                 self._handle(upd.get("message") or upd.get("edited_message"))
 
     def _handle(self, msg):
@@ -148,7 +215,7 @@ class TelegramBridge:
         chat = str((msg.get("chat") or {}).get("id"))
         frm = str((msg.get("from") or {}).get("id"))
         text = (msg.get("text") or "").strip()
-        if self.allow and frm not in self.allow:
+        if frm not in self.allow:                # empty allowlist = nobody
             self._send(chat, "⛔ not authorized")
             return
         self._chat_ids.add(chat)
@@ -176,6 +243,8 @@ class TelegramBridge:
             last[0] = time.time()
             self._send(chat, ("🔧 " + body) if kind == "tool" else body)
 
+        self._pending = {"chat": chat, "text": text[:80]}
+        self._save_state()
         try:
             with self.turn_lock:                         # one brain turn at a time, whoever asks
                 if hasattr(self.router, "chat_stream"):
@@ -185,3 +254,6 @@ class TelegramBridge:
                     self._send(chat, out.get("reply", "(no reply)"))
         except Exception as e:
             self._send(chat, f"error: {e}")
+        finally:
+            self._pending = None
+            self._save_state()

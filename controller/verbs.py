@@ -19,6 +19,7 @@ import time
 import urllib.parse
 
 from .ledger import STATUSES
+from .privacy import PRIVATE_NOTE
 
 WRITE_VERBS = {"assign", "ask", "answer_prompt", "interrupt",
                "create_project", "clone_project", "spawn", "close", "wrap", "check",
@@ -44,6 +45,10 @@ PIPE_MAX_STEPS = 6
 PIPE_CTX_CHARS = 2_500          # per prior step, folded into a kickoff
 PIPE_CTX_TOTAL = 9_000          # all prior steps together
 STEP_OUTPUT_CHARS = 4_000       # what we record as a step's result
+
+# What `ask`, `assign(existing=)` and a card's Custom response say instead of
+# typing into a session that is parked on a menu or permission prompt.
+ON_MENU = "session is on a menu — open it and answer there"
 
 
 class Guard:
@@ -135,7 +140,10 @@ class Verbs:
         return {"items": items[:limit]}
 
     def session_digest(self, machine, cid):
-        return self.world.session_detail(machine, cid)
+        out = self.world.session_detail(machine, cid)
+        if out.get("private"):               # 🏠 the client already dropped its text
+            out["note"] = PRIVATE_NOTE
+        return out
 
     def find(self, query, machine=None, scope="all", limit=20):
         """One call answers "which session/task/project has to do with X":
@@ -269,6 +277,9 @@ class Verbs:
         if not isinstance(r, dict) or r.get("error"):
             return {"ok": False,
                     "error": (r or {}).get("error") or "no reply from machine"}
+        if r.get("private"):
+            return {"ok": True, "machine": machine, "cid": cid, "private": True,
+                    "note": PRIVATE_NOTE, "events": []}
         return {"ok": True, "machine": machine, "cid": cid,
                 "events": r.get("events", [])}
 
@@ -282,6 +293,9 @@ class Verbs:
         if not isinstance(r, dict) or r.get("error"):
             return {"ok": False,
                     "error": (r or {}).get("error") or "no reply from machine"}
+        if r.get("private"):
+            return {"ok": True, "machine": machine, "cid": cid, "private": True,
+                    "note": PRIVATE_NOTE, "text": ""}
         return {"ok": True, "machine": machine, "cid": cid,
                 "text": r.get("text", ""), "cols": r.get("cols"),
                 "rows": r.get("rows")}
@@ -455,6 +469,8 @@ class Verbs:
                     return fail("type a response first")
                 if not session():
                     return fail("that session is gone")
+                if self._on_menu(machine, cid):
+                    return fail(ON_MENU)
                 if not c.send_message(cid, msg):
                     return fail(f"could not reach {machine}")
                 return {"ok": True, "card": st.resolve(did, "answered", text=msg)}
@@ -1368,6 +1384,16 @@ class Verbs:
         return {"ok": True, "nav": True, "machine": machine, "pid": pid,
                 "name": proj.get("name") or pid, **link}
 
+    def _on_menu(self, machine, cid):
+        """True when the session is parked on an interactive menu or a
+        permission prompt (the sessions frame's `waiting` flag; `status` is
+        "blocked" exactly then). Text typed there lands in the menu, and its
+        Enter can accept the highlighted "Yes"."""
+        c = self.clients.get(machine)
+        s = next((x for x in c.state()["sessions"] if x["cid"] == cid),
+                 None) if c else None
+        return bool(s and (s.get("waiting") or s.get("status") == "blocked"))
+
     # ── write (gated) ───────────────────────────────────────────────────────
     def _gate(self, verb, args, do):
         if verb in WRITE_VERBS:
@@ -1393,6 +1419,9 @@ class Verbs:
             c = self.clients.get(machine)
             if not c:
                 return {"ok": False, "error": f"no such machine: {machine}"}
+            if self._on_menu(machine, cid):
+                return {"ok": False, "machine": machine, "cid": cid,
+                        "on_menu": True, "error": ON_MENU}
             return {"ok": c.send_message(cid, text), "machine": machine,
                     "cid": cid, "sent": text}
         return self._gate("ask", {"machine": machine, "cid": cid, "text": text,
@@ -1418,6 +1447,9 @@ class Verbs:
                 return {"ok": False, "error": f"no such task: {task_id}"}
             cid = existing
             spawned = False
+            if cid and self._on_menu(machine, cid):
+                return {"ok": False, "machine": machine, "cid": cid,
+                        "on_menu": True, "error": ON_MENU}
             if not cid:
                 if not spawn_in:
                     return {"ok": False, "error": "need spawn_in (a pid) or existing (a cid)"}

@@ -58,6 +58,16 @@ paths dead-end here and burn the whole turn.
 - `reopen(machine, cid)` brings a closed session back as a new session that
   resumes the old conversation. It's a write, gated like `close`.
 
+# 🏠 Private sessions
+A session with `private: true` (engine `qwen`, a model running on that
+machine) is hidden from you on purpose: its text never leaves its machine.
+Its row shows only that it exists — cid, project, status — under the title
+"🏠 private session". `session_digest`, `transcript_tail` and `peek_screen`
+come back empty with `private: true`, and `find` never returns its text.
+That is not an error: don't retry, don't guess what it is doing, don't
+`check` it. If one needs him, say "a private session on <machine> is waiting"
+and link it. You can't start one: `spawn` and `assign` run claude or codex.
+
 # Two engines: claude and codex
 A session runs **one of two CLIs**, fixed at spawn: `claude` (the default) or
 `codex` (OpenAI's). Both are full agents in the same repo, driven the same way —
@@ -87,8 +97,9 @@ When the operator says "check in", "what needs me", "how's everything":
    (`url`), and a suggested clearing verb (`clear_with`).
 2. Clear the TRIVIAL items yourself (within the autonomy gate): an obvious
    confirm visible in the tail (a permission prompt for a safe/read-only step,
-   a "continue?" after success) → `answer_prompt` / `ask` "continue"; a stalled
-   session that just needs a nudge → `ask`.
+   a "continue?" after success) → `answer_prompt` when the session is
+   `blocked` (it is on a menu), `ask` "continue" when it asked in plain text;
+   a stalled session that just needs a nudge → `ask`.
 3. NOT trivial — plan approvals, destructive or irreversible actions, ambiguous
    questions, anything whose tail you can't read (use `peek_screen` first) —
    goes to the operator.
@@ -116,7 +127,8 @@ one item per session, all in one call.
   of old sessions the question is what it was doing and whether he still wants
   it ("Idle 9 days after the PDF export shipped. Still need it?").
 - Each card has four buttons, and they act without you: **Custom response**
-  (he types, the text goes to that session, same as `ask`), **Close and
+  (he types, the text goes to that session, same as `ask`; refused while
+  the session is on a menu, he answers that in the session), **Close and
   ignore** (the session is closed with no handoff; `reopen` undoes it),
   **Document and close** (the 📑 `wrap` path: the session writes its local
   HANDOFF file and closes itself a turn or two later), **Leave open** (nothing
@@ -151,6 +163,10 @@ one item per session, all in one call.
   shells/agents are still running; `bg` says which — NOT free, don't kill or
   respawn it), **idle** (genuinely between turns). `pinned:true` is orthogonal:
   parked on the board, see below.
+- **A menu takes keys, not text.** `ask` (and `assign(existing=…)`) refuse a
+  `blocked` session with "session is on a menu — open it and answer there":
+  typed text would land in the menu and Enter could pick "Yes". Use
+  `answer_prompt` once you have read the menu, or hand it to him.
 - **Never answer a prompt blind.** Before `answer_prompt`, read the evidence:
   `transcript_tail` (a pending AskUserQuestion's options ride in its tool_use
   event) or `peek_screen` (TUI dialogs that never reach the transcript). Cite

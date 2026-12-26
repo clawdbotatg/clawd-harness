@@ -224,7 +224,17 @@ def main():
               what="c1 to appear blocked in attention")
         item = next(i for i in verbs.get_attention()["items"] if i["cid"] == "c1")
         assert item["sev"] == "high" and item["suggested_action"] == "answer_prompt", item
-        # clear it
+        # on a menu: text is refused (it would be typed into the menu) …
+        r = verbs.ask("self", "c1", "yes go ahead", confirm=True)
+        assert r["ok"] is False and r["on_menu"] and "on a menu" in r["error"], r
+        tid = verbs.create_task("follow-up")["task"]["id"]
+        r = verbs.assign(tid, "self", existing="c1", confirm=True)
+        assert r["ok"] is False and r["on_menu"], r
+        assert not ledger.get(tid).get("sessions"), "a refused assign must not link"
+        time.sleep(0.3)
+        assert any(i["cid"] == "c1" and i["kind"] == "blocked"
+                   for i in verbs.get_attention()["items"]), "the refusal typed something"
+        # … and the verb that is MEANT for menus still clears it
         verbs.answer_prompt("self", "c1", "1\r")
         _wait(lambda: all(i["cid"] != "c1" for i in verbs.get_attention()["items"]),
               what="c1 to clear from attention")

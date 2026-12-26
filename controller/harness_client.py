@@ -15,6 +15,7 @@ import time
 import uuid
 
 from . import refusals
+from .privacy import PrivateFence, scrub_closed, scrub_session
 from .wsclient import client_connect, ws_send, ws_read_message
 
 
@@ -22,7 +23,7 @@ from .wsclient import client_connect, ws_send, ws_read_message
 REFUSAL_WAIT = 1.5
 
 
-class HarnessClient:
+class HarnessClient(PrivateFence):
     def __init__(self, machine_id, ws_url, token, on_change=None, on_hook=None):
         self.machine_id = machine_id
         self.base = ws_url.rstrip("/")
@@ -143,6 +144,7 @@ class HarnessClient:
                     self._reopen_err = f.get("error") or "refused"
                     self._focus_event.set()
             elif t == "hook":
+                f = self._fence_hook(f)      # 🏠 a private session's text stops here
                 if f.get("event") == "Stop":
                     self.last_answer[f.get("cid")] = (f.get("data") or {}).get("last", "")
             elif t == "focus":
@@ -237,12 +239,17 @@ class HarnessClient:
             slot["ev"].set()
 
     def search(self, q, scope="all", limit=20):
-        return self.request({"type": "search", "q": q, "scope": scope, "limit": limit})
+        return self._fence_search(
+            self.request({"type": "search", "q": q, "scope": scope, "limit": limit}))
 
     def transcript_tail(self, cid, n=30, chars=400):
+        if self.is_private_cid(cid):         # 🏠 never asked for, never held
+            return self._private_reply(cid, events=[])
         return self.request({"type": "transcriptTail", "cid": cid, "n": n, "chars": chars})
 
     def screen(self, cid, chars=1500):
+        if self.is_private_cid(cid):
+            return self._private_reply(cid, text="")
         return self.request({"type": "screen", "cid": cid, "chars": chars})
 
     def close_session(self, cid):
@@ -296,9 +303,10 @@ class HarnessClient:
                 "synced": self.synced,
                 "boot": self.boot,
                 "projects": [dict(p) for p in self.projects.values()],
-                "sessions": [dict(s) for s in self.sessions.values()],
-                "last_answer": dict(self.last_answer),
+                "sessions": [scrub_session(s) for s in self.sessions.values()],
+                "last_answer": {k: v for k, v in self.last_answer.items()
+                                if not self.is_private_cid(k)},
                 "accounts": dict(self.accounts),
                 "irons": [dict(i) for i in self.irons],
-                "closed": [dict(r) for r in self.closed],
+                "closed": [scrub_closed(r) for r in self.closed],
             }

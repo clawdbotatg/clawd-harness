@@ -35,7 +35,9 @@ TOOLS = [
         "`engine` (absent ⇒ claude, so `engine:\"codex\"` marks the codex ones) "
         "and `pinned` (parked on the 📌 board = done-but-unverified, NOT idle "
         "work). `kind:\"local\"` on a project = a private folder, no GitHub; "
-        "`iron` on a project = the 🔥 iron it belongs to (absent ⇒ none).",
+        "`iron` on a project = the 🔥 iron it belongs to (absent ⇒ none). "
+        "`private: true` on a session = a local-model session whose text "
+        "stays on its machine: you see that it exists, never its title or text.",
         _S({"machine": _STR, "pid": _STR, "verbose": _BOOL})),
     ("find", "Deterministic fleet-wide search in ONE call: session titles/"
         "digests/blocked_on/lastAnswer, project names, the task ledger, AND "
@@ -44,18 +46,21 @@ TOOLS = [
         "GitHub, or get_world for that. Also searches the 🗃️ closed history: "
         "those hits say `closed: true` (where='closed') and carry "
         "`reopen_with`. Returns matches with deep links (and `engine` on the "
-        "non-claude ones, `iron` when in one); scope=meta skips transcripts.",
+        "non-claude ones, `iron` when in one); scope=meta skips transcripts. "
+        "Private (local-model) sessions are never searched.",
         _S({"query": _STR, "machine": _STR, "scope": _STR, "limit": _INT},
            ["query"])),
     ("transcript_tail", "Last n structured transcript events for one session — "
         "what it actually said and did, including tool calls (a pending "
         "AskUserQuestion's options ride in its tool_use event). n≤50, text "
         "capped. Read this BEFORE answer_prompt, and to retrieve a delegated "
-        "session's results.", _S({"machine": _STR, "cid": _STR, "n": _INT},
+        "session's results. A private session returns `private: true` and no "
+        "events.", _S({"machine": _STR, "cid": _STR, "n": _INT},
                                  ["machine", "cid"])),
     ("peek_screen", "De-ANSI'd render of a session's current terminal screen — "
         "the only way to read TUI dialogs that never reach the transcript "
-        "(trust prompts, login menus). Use before answering raw keys blind.",
+        "(trust prompts, login menus). Use before answering raw keys blind. "
+        "A private session returns `private: true` and no text.",
         _S({"machine": _STR, "cid": _STR}, ["machine", "cid"])),
     ("sweep", "One-call check-in bundle: the ranked attention queue enriched "
         "with transcript-tail evidence, deep links, and a suggested clearing "
@@ -166,7 +171,8 @@ TOOLS = [
         "list, highest first). Call ONLY when the operator states or changes "
         "what matters — priorities steer every future turn and sweep.",
         _S({"priorities": {"type": "array", "items": _STR}}, ["priorities"])),
-    ("session_digest", "Full current detail for one session.",
+    ("session_digest", "Full current detail for one session. A private "
+        "session returns `private: true` and no text.",
         _S({"machine": _STR, "cid": _STR}, ["machine", "cid"])),
     ("open_session", "Build a deep link that opens ONE session in the harness UI — "
         "the user's browser jumps straight to its terminal. Use whenever the user says 'open' / 'take me to' / 'send me "
@@ -193,7 +199,8 @@ TOOLS = [
         "— \"claude\" (default) or \"codex\" — and is recorded on the task. "
         "ok:false with `linked:true` = the session is on the task but would NOT "
         "take the goal (link down): it has not started — re-send with `ask`, do "
-        "not assign again. WRITE — needs confirm=true under autonomy=confirm.",
+        "not assign again. `existing` is refused while that session is on a "
+        "menu. WRITE — needs confirm=true under autonomy=confirm.",
         _S({"task_id": _STR, "machine": _STR, "spawn_in": _STR, "existing": _STR,
             "engine": _STR, "confirm": _BOOL}, ["task_id", "machine"])),
     ("create_pipeline", "Plan a MULTI-STEP task: one goal, an ordered list of "
@@ -232,7 +239,10 @@ TOOLS = [
     ("get_step_output", "One pipeline step's FULL recorded answer — get_task "
         "truncates them. This is where a finished pipeline's final report is.",
         _S({"task_id": _STR, "n": _INT}, ["task_id", "n"])),
-    ("ask", "Send a message/prompt to a session. WRITE.",
+    ("ask", "Send a message/prompt to a session. Refused (`on_menu: true`) "
+        "while the session is `blocked` on a menu or permission prompt — text "
+        "typed there lands in the menu; use answer_prompt, or hand it to the "
+        "operator. WRITE.",
         _S({"machine": _STR, "cid": _STR, "text": _STR, "confirm": _BOOL},
            ["machine", "cid", "text"])),
     ("answer_prompt", "Clear a `waiting` session by sending raw keys to its TUI "
