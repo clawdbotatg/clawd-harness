@@ -936,7 +936,6 @@
      trailing management controls (new / clear / show-archived). */
   #sessionbar .stab.pmtab .x { color:var(--dim); font-weight:700; padding:0 2px; margin-left:1px; border-radius:3px; }
   #sessionbar .stab.pmtab .x:hover { color:var(--err); background:var(--edge); }
-  #sessionbar .stab.arch { opacity:.55; font-style:italic; }
   #sessionbar .pmctl { display:inline-flex; align-items:center; flex:0 0 auto; gap:4px;
         background:transparent; border:1px solid var(--edge); color:var(--dim); border-radius:6px;
         padding:4px 9px; font-size:11px; font-family:var(--mono); cursor:pointer; }
@@ -1345,6 +1344,7 @@
   button.arm { font-size:11px; padding:4px 8px; background:transparent;
                border:1px solid var(--edge); color:var(--dim); }
   button.arm:hover { color:var(--err); border-color:var(--err); }
+  button.arm.armed { color:var(--err); border-color:var(--err); }
   .awin { display:flex; align-items:center; gap:8px; margin-top:8px;
           font-size:10px; color:var(--dim); font-family:var(--mono); }
   .awin .wlab { flex:0 0 56px; }
@@ -2698,6 +2698,15 @@ function setStatus(cls) {
   const open = statusEl.classList.contains('pmopen');
   statusEl.className = 'hbtn ' + (cls || '') + (open ? ' pmopen' : '');
 }
+// status-message hold for the header line — see setCrumb
+let STATUS_HOLD_MS = 6000;
+let crumbShown = '', statusAt = 0, crumbTimer = null;
+function noteStatus() {
+  const t = meta.textContent;
+  statusAt = (t && t !== crumbShown && !t.endsWith('…')) ? Date.now() : 0;
+}
+const statusWatch = new MutationObserver(noteStatus);
+statusWatch.observe(meta, { childList: true, characterData: true, subtree: true });
 const box = document.getElementById('box');
 const sendBtn = document.getElementById('send');
 const sessionsEl = document.getElementById('sessions');
@@ -2966,7 +2975,6 @@ let authFails = 0;       // consecutive socket closes that never opened → like
 let pmThreads = [];      // [{id,title,archived,count,current}]
 let pmCurrent = null;    // selected thread id
 let pmMessages = [];     // current thread's transcript [{who,text,trace}]
-let pmArchOpen = false;  // whether archived threads are revealed in the bar
 let pmLoaded = false, pmBusy = false;
 // Which thread the in-flight turn belongs to. Switching threads mid-turn is
 // allowed (the server no longer blocks it), so the spinner and the reply must
@@ -2976,7 +2984,6 @@ let pmBusyTid = null;
 // live, else null. Declared up top (like the rest) so renderPmBar can read it
 // on the boot render, before the voice code further down has executed.
 let pmvc = null;
-let pmState = { models: [], model: '', backend: 'bankr' };  // /api/state cache for the model picker
 // PM thinking-spinner state (declared early — hoisted render fns touch it at boot)
 let pmThinkEl = null, pmThinkTimer = null, pmSpinTimer = null, pmThinkStart = 0, pmSpinFrame = 0;
 
@@ -4944,6 +4951,22 @@ function updateBreadcrumb(title) {        // called when we (re)subscribe to a s
 // The breadcrumb in row 1 now shows just the project name (blank on the projects
 // list); the active *session* is shown by the highlighted tab in row 2 instead.
 // Recomputed on every nav so climbing back out doesn't strand a stale crumb.
+// The header line (#meta) is the crumb AND where one-line status messages land
+// ("not connected — try again", "alerts on", an error). A message used to be
+// gone on the next frame — this repaint runs several times a second — so a
+// message now holds STATUS_HOLD_MS before the crumb may take the line back.
+// Progress lines (they end in "…": starting…, reconnecting…) are not held:
+// the repaint that follows them IS their outcome.
+function setCrumb(text) {
+  if (statusWatch.takeRecords().length) noteStatus();   // a message written earlier in this same task
+  const left = statusAt ? statusAt + STATUS_HOLD_MS - Date.now() : 0;
+  if (left > 0 && meta.textContent && meta.textContent !== crumbShown) {
+    if (!crumbTimer) crumbTimer = setTimeout(() => { crumbTimer = null; refreshBreadcrumb(); }, left + 30);
+    return;
+  }
+  crumbShown = text;
+  if (meta.textContent !== text) meta.textContent = text;
+}
 function refreshBreadcrumb(view) {
   view = view || currentView();
   // PM view: a fixed crumb; its threads ride the #sessionbar like sessions do.
@@ -4951,7 +4974,7 @@ function refreshBreadcrumb(view) {
   // line + quick-prompt chips a session has (title/desc come from the
   // controller's thread naming — see controller/naming.py).
   if (view === 'pm') {
-    meta.textContent = 'fleet pm';
+    setCrumb('fleet pm');
     const descEl = document.getElementById('sessiondesc');
     descEl.textContent = ''; descEl.classList.remove('local');
     const t = pmThreads.find(x => x.id === pmCurrent);
@@ -4971,7 +4994,7 @@ function refreshBreadcrumb(view) {
   // 📌 pin board: fixed crumb; the active-session tab strip stays visible so
   // hopping back into live work is one tap.
   if (view === 'pins') {
-    meta.textContent = '📌 pinned';
+    setCrumb('📌 pinned');
     document.getElementById('sessiondesc').textContent = '';
     document.getElementById('descrow').classList.remove('insession');
     renderSessionBar(view);
@@ -4979,7 +5002,7 @@ function refreshBreadcrumb(view) {
   }
   // 🔥 irons list: fixed crumb
   if (view === 'irons') {
-    meta.textContent = '🔥 irons';
+    setCrumb('🔥 irons');
     document.getElementById('sessiondesc').textContent = '';
     document.getElementById('descrow').classList.remove('insession');
     renderSessionBar(view);
@@ -4988,7 +5011,7 @@ function refreshBreadcrumb(view) {
   // 🔥 one iron's page (sessionless irons): the iron's name is the crumb
   if (view === 'iron') {
     const iron = ironById(currentIronId);
-    meta.textContent = '🔥 ' + (iron ? iron.title : 'iron');
+    setCrumb('🔥 ' + (iron ? iron.title : 'iron'));
     document.getElementById('sessiondesc').textContent = '';
     document.getElementById('descrow').classList.remove('insession');
     renderSessionBar(view);
@@ -5006,7 +5029,7 @@ function refreshBreadcrumb(view) {
     // (iron scope: the #ironrow line above the strip carries the 🔥 identity —
     // the crumb stays the project so the phone header doesn't say it twice)
   }
-  meta.textContent = crumb;
+  setCrumb(crumb);
   // Show the AI session name above the message box, but only when a specific
   // session is open (the tty rung) — not on the projects/sessions lists.
   const descEl = document.getElementById('sessiondesc');
@@ -6107,6 +6130,16 @@ function renderCodexCard(container, cx, mid) {
   container.appendChild(card);
 }
 
+// ✕ on a plan card is two taps — see the button in renderAccountsPanel.
+let ACCT_RM_ARM_MS = 4000;
+let acctRmArmed = null;             // {key: '<mid>|<pool key>', until, timer}
+function acctRmDisarm() { if (acctRmArmed) clearTimeout(acctRmArmed.timer); acctRmArmed = null; }
+// anything else you touch disarms it (capture: before the tap's own handler)
+document.addEventListener('pointerdown', (e) => {
+  if (!acctRmArmed || (e.target.closest && e.target.closest('button.arm.armed'))) return;
+  acctRmDisarm(); renderAccountsBody();
+}, true);
+
 // One machine's accounts panel, appended to `container`. mid='local' in
 // direct mode; a machine id in fleet mode (controls route to that harness).
 function renderAccountsPanel(container, info, mid) {
@@ -6147,9 +6180,13 @@ function renderAccountsPanel(container, info, mid) {
     // persists this through restarts and excludes the pool until its reset;
     // surface that stronger evidence instead of presenting stale "headroom"
     // as though the router were inexplicably ignoring it.
-    const walled = members.some(x => (x.walledUntil || 0) > Date.now() / 1000);
+    const walls = members.filter(x => (x.walledUntil || 0) > Date.now() / 1000);
+    const walled = walls.length > 0;
+    // A wall on ONE model's window (wallModel, e.g. fable) leaves the plan's
+    // other models running — the card is not faded for it, only labelled.
+    const modelWall = walled && walls.every(x => x.wallModel);
     const card = document.createElement('div');
-    card.className = 'acct' + (routed ? ' active' : '') + ((nocap || walled) ? ' nocap' : '');
+    card.className = 'acct' + (routed ? ' active' : '') + ((nocap || (walled && !modelWall)) ? ' nocap' : '');
     card.dataset.key = 'p:' + key;
 
     // headline: identity on the left, the big headroom number on the right
@@ -6220,8 +6257,12 @@ function renderAccountsPanel(container, info, mid) {
       const wall = members.reduce((best, x) =>
         (x.walledUntil || 0) > (best.walledUntil || 0) ? x : best, a);
       const wh = document.createElement('div'); wh.className = 'ahint2';
-      wh.style.color = 'var(--err)';
-      wh.textContent = `⚠ Claude confirmed this ${wall.wallModel ? wall.wallModel + ' ' : ''}${wall.wallKind || 'usage'} limit — `
+      wh.style.color = modelWall ? 'var(--tool)' : 'var(--err)';
+      const until = fmtUntil(new Date(wall.walledUntil * 1000).toISOString());
+      if (modelWall) {
+        const mn = wall.wallModel.charAt(0).toUpperCase() + wall.wallModel.slice(1);
+        wh.textContent = `${mn} full for ${until} — other models still run here`;
+      } else wh.textContent = `⚠ Claude confirmed this ${wall.wallModel ? wall.wallModel + ' ' : ''}${wall.wallKind || 'usage'} limit — `
                      + `excluded from ${wall.wallModel ? wall.wallModel + ' ' : ''}routing for ${fmtUntil(new Date(wall.walledUntil * 1000).toISOString())}`;
       card.appendChild(wh);
     }
@@ -6271,9 +6312,24 @@ function renderAccountsPanel(container, info, mid) {
                + (members.length > 1 ? ` (clears all ${members.length} logins holding it)` : '')
                + ' — does NOT log out or delete credentials; running sessions are untouched';
       if (!a.checkedAt) rm.style.marginLeft = 'auto';
+      // Two taps (a stray one used to drop the plan): the first arms and the
+      // button reads "remove?", the second within ACCT_RM_ARM_MS removes. The
+      // armed state lives outside the DOM — this card is rebuilt and morphed
+      // in on every accounts frame.
+      const rk = mid + '|' + key;
+      if (acctRmArmed && acctRmArmed.key === rk && Date.now() < acctRmArmed.until) {
+        rm.textContent = 'remove?'; rm.classList.add('armed');
+      }
       rm.onclick = (e) => {
         e.stopPropagation();
-        members.forEach(x => accountSend(mid, { type: 'accountRemove', name: x.name }));
+        if (acctRmArmed && acctRmArmed.key === rk && Date.now() < acctRmArmed.until) {
+          acctRmDisarm();
+          members.forEach(x => accountSend(mid, { type: 'accountRemove', name: x.name }));
+        } else {
+          acctRmDisarm();
+          acctRmArmed = { key: rk, until: Date.now() + ACCT_RM_ARM_MS, timer: setTimeout(() => { acctRmDisarm(); renderAccountsBody(); }, ACCT_RM_ARM_MS) };
+        }
+        renderAccountsBody();
       };
       act.appendChild(rm);
     }
@@ -7711,6 +7767,7 @@ function newSession(targetMachine, engine) {
   if (currentView() === 'sessions' && !pendingSendText && box.value.trim()) {
     stashPending(box.value);
     box.value = ''; autosizeBox(); clearDraft();   // activeDraftId is still new:<pid> here
+    attachCarry = attachments.length > 0;          // its chips come along too (swapAttachments)
   }
   armNewFocusWatch();              // "starting…" now; stand down loudly if no focus ever lands
   setView('tty');              // server replies with a focus → subscribe once it's spawned
@@ -8494,8 +8551,24 @@ document.addEventListener('visibilitychange', () => {
 // adds {glyph, label, fold}: the glyph stands where an image thumbnail would,
 // the label is the skill name, and `fold` is the one-line instruction that
 // rides in the message instead of the bare path.
+// The chips belong to the DRAFT they were added in (same context id the draft
+// text uses — a session's cid, or new:<pid>): `attachments` is the list of the
+// context on screen, the others wait in attachByDraft until you come back
+// (syncComposer swaps them). Memory only — an upload doesn't survive a reload.
 let attachments = [];
+const attachByDraft = new Map();   // draft id -> that context's chips while it is off screen
 const attachEl = document.getElementById('attachments');
+let attachCarry = false;            // ＋ on the rung: the chips ride into the fresh session with the text (newSession)
+function swapAttachments(from, to) {
+  if (attachCarry) { attachCarry = false; if (!to) return; }   // stay on screen as loose chips; the next context takes them
+  if (from) { if (attachments.length) attachByDraft.set(from, attachments); else attachByDraft.delete(from); }
+  // chips added while no context owned the box (a session still spawning) go along, like loose text
+  const loose = from ? [] : attachments;
+  const mine = (to && attachByDraft.get(to)) || [];
+  if (to) attachByDraft.delete(to);
+  attachments = to ? [...mine, ...loose] : loose;
+  renderChips();
+}
 
 function renderChips() {
   attachEl.innerHTML = '';
@@ -8507,7 +8580,7 @@ function renderChips() {
     c.appendChild(document.createTextNode(a.pending ? 'uploading…' : (a.error || a.label || a.name)));
     if (!a.pending) {
       const x = document.createElement('button'); x.textContent = '✕';
-      x.onclick = () => { attachments.splice(i, 1); renderChips(); };
+      x.onclick = () => { const k = attachments.indexOf(a); if (k >= 0) attachments.splice(k, 1); renderChips(); };
       c.appendChild(x);
     }
     attachEl.appendChild(c);
@@ -8891,7 +8964,7 @@ function showSentLog() {
     };
     const back = document.createElement('button'); back.textContent = '↩ composer';
     back.onclick = () => {
-      box.value = e.text; autosizeBox(); saveDraft();
+      composerAdd(e.text); autosizeBox(); saveDraft();
       sentlogEl.hidden = true;
       if (!isTouch) box.focus();
     };
@@ -9360,6 +9433,7 @@ function syncComposer() {
   const loose = !activeDraftId && boxLoose ? box.value : '';   // typed while it spawned: goes along into the session that opens
   boxLoose = false;
   if (activeDraftId) saveDraft();            // stash the outgoing context first
+  swapAttachments(activeDraftId, id);        // …and its chips: each draft keeps its own
   activeDraftId = id;
   if (!id) { box.value = ''; autosizeBox(); return; }   // projects rung — nothing to compose
   let v = '';
@@ -9393,6 +9467,13 @@ function syncComposer() {
 // only the JS fallback below runs on older engines. Fallback stays desktop-only.
 const finePointer = window.matchMedia('(pointer: fine)').matches;
 const nativeFieldSizing = window.CSS && CSS.supports && CSS.supports('field-sizing', 'content');
+// A tap that hands the composer some text (a to-do item, ➤ session, 🕘 ↩):
+// it joins a half-written message on a new line — it only fills an empty box.
+function composerAdd(text) {
+  const cur = box.value;
+  if (cur.trim() === text.trim()) return;                       // a second tap on the same thing
+  box.value = cur.trim() ? cur + (cur.endsWith('\n') ? '' : '\n') + text : text;
+}
 function autosizeBox() {
   if (nativeFieldSizing || !finePointer) return;   // CSS owns sizing when field-sizing is supported
   box.style.height = 'auto';                       // let it shrink back when lines are removed
@@ -9427,15 +9508,38 @@ function sendMessage() {
   }
   // `/new` is a console-level command — it spins up a fresh claude session
   // rather than being typed into the current one.
-  if (/^\/new(\s|$)/.test(text)) { box.value = ''; autosizeBox(); clearDraft(); newSession(); return; }
+  if (/^\/new(\s|$)/.test(text)) {
+    const rest = text.replace(/^\/new\s*/, '');
+    if (!rest) { box.value = ''; autosizeBox(); clearDraft(); newSession(); return; }
+    // `/new some text`: the text is the new session's first prompt — same
+    // spawn-then-send delivery as a message typed on the sessions rung
+    // (pendingSendText → flushPendingSend once the focus names the cid).
+    if (pendingSendText) { meta.textContent = 'a new session is still starting — try again in a moment'; return; }   // one queued send at a time; the text stays here
+    const raw = box.value, from = activeDraftId, was = pendingNewFocus;
+    box.value = ''; autosizeBox(); clearDraft();   // before newSession: its view switch would save the box as THIS session's draft
+    pendingNewFocus = false;
+    pendingSendText = rest; stashPending(rest);
+    newSession();
+    if (!pendingNewFocus) {                        // refused (link down, no project): nothing spawned — the words come back
+      pendingNewFocus = was; pendingSendText = null; stashPending(null);
+      if (activeDraftId === from) { box.value = raw; autosizeBox(); saveDraft(); }
+      else if (from) { try { localStorage.setItem(draftKey(from), raw); } catch {} }
+      return;
+    }
+    setTimeout(flushPendingSend, 8000);            // fallback if the SessionStart hook never lands
+    return;
+  }
   // Enter while an attachment is still uploading: DON'T send the text alone
   // (the image would be orphaned — pasted, typed, Enter, and it never went).
   // Park the whole message in the queued box and let it go when the upload
   // lands (see holdSend).
   if (attachments.some(a => a.pending)) { holdSend(text, attachments); return; }
   const ready = attachments.filter(a => a.path);
+  const from = activeDraftId;        // a send from the rung switches context inside dispatchSend (newSession)
   if (!dispatchSend(text, ready)) return;
-  box.value = ''; autosizeBox(); clearDraft(); attachments = []; renderChips();
+  box.value = ''; autosizeBox(); clearDraft();
+  if (activeDraftId === from) { attachments = []; renderChips(); }
+  else attachByDraft.delete(from);   // the chips went with the message — not back onto the rung
 }
 // Actually send `text` + the uploaded `ready` attachments to the current
 // context. Returns false when nothing went out (nothing to send, link down, no
@@ -9508,7 +9612,7 @@ function holdSend(text, batch) {
   // You've moved on: the box was emptied at the send and navigation then dropped
   // the (empty) draft, so nothing holds the text any more. Put it back in THAT
   // context's draft — in front of anything typed there since — so it is in the
-  // composer when you return. (The attachments can't ride a draft; the words can.)
+  // composer when you return (its chips wait in attachByDraft — see restore).
   const keepForLater = () => {
     if (!home() || !text) return;
     try {
@@ -9518,7 +9622,11 @@ function holdSend(text, batch) {
   };
   const restore = () => {          // message back where it came from, chips and all
     d.remove();
-    if (currentDraftId() !== home()) { keepForLater(); return; }
+    if (currentDraftId() !== home()) {   // you've moved on: words into that draft, chips beside them
+      keepForLater();
+      if (home()) attachByDraft.set(home(), [...batch, ...(attachByDraft.get(home()) || [])]);
+      return;
+    }
     attachments = [...batch, ...attachments]; renderChips();
     box.value = text + (box.value && text ? '\n' : '') + box.value; autosizeBox(); saveDraft();
     box.focus();
@@ -10753,7 +10861,7 @@ function todoBuild(root, closable) {
     const tell = document.createElement('button'); tell.className = 'tdtell'; tell.textContent = '➤ session';
     tell.title = 'put a note in the composer telling this session where this list is and how to add to it';
     tell.onclick = () => { const iron = root._iid && ironById(root._iid); if (!iron || !currentCid) return;
-      box.value = todoTellText(iron); box.dispatchEvent(new Event('input', { bubbles: true }));
+      composerAdd(todoTellText(iron)); box.dispatchEvent(new Event('input', { bubbles: true }));
       if (!isTouch) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); } };
     head.appendChild(tell);
     const x = document.createElement('button'); x.textContent = '✕'; x.title = 'hide the list (☑ in the iron row brings it back)';
@@ -10783,7 +10891,7 @@ function todoBuild(root, closable) {
     if (e.target.closest('.tdrm')) { todoSend('rm', root._iid, { id: it.id }); return; }
     if (e.target.closest('.tdtext') && currentView() === 'tty' && currentCid) {
       // tap the words → they become the composer's draft, ready to send to THIS session
-      box.value = it.text; box.dispatchEvent(new Event('input', { bubbles: true }));
+      composerAdd(it.text); box.dispatchEvent(new Event('input', { bubbles: true }));
       if (!isTouch) box.focus();
     }
   });
@@ -11690,7 +11798,8 @@ const IRON_DESC_RETRY = 600e3;        // an EMPTY answer (gateway unconfigured/f
 function ironDescContext(iron) {
   const rows = projectRows().filter(r => ironHasKey(iron, r.id));
   if (!rows.length) return null;      // empty iron — nothing to describe
-  const sess = ironSessions(iron).slice(0, 24);
+  // 🏠 sessions on the private local engine stay out: this text goes to a cloud model
+  const sess = ironSessions(iron).filter(s => s.engine !== 'qwen').slice(0, 24);
   return 'iron title: ' + iron.title +
          '\nmember projects: ' + rows.map(r => r.name).join(', ') +
          '\nsessions:\n' + (sess.map(s =>
@@ -12399,9 +12508,9 @@ const goShallower = () => stepLevel(-1);   // climb out
 // in lock-step.
 function inSessionView() { return currentView() === 'tty'; }
 // PM analog of cycleSession: wrap-around hop along the thread tabs, over exactly
-// the threads the bar shows (archived ones only while pmArchOpen reveals them).
+// the threads the bar shows (archived ones are never listed).
 function cyclePmThread(dir) {
-  const list = pmThreads.filter(t => !t.archived || pmArchOpen);
+  const list = pmThreads.filter(t => !t.archived);
   if (!list.length) return;
   const idx = list.findIndex(t => t.id === pmCurrent);
   const next = idx < 0 ? (dir > 0 ? 0 : list.length - 1)
@@ -13174,10 +13283,9 @@ function renderPmFeed() {
 function renderPmBar(bar, wasHidden) {
   // This runs on every sessions frame while the PM view is up. Rebuild only
   // when what the strip SHOWS changed — a wipe eats the thread tab, the ✕ or
-  // the model <select> under a finger (landmine 4).
-  const fp = JSON.stringify([pmThreads.map(t => [t.id, t.title, t.desc, !!t.archived]), pmCurrent, pmArchOpen,
-                             !!pmBusy, pmBusyTid, !pmvc ? 0 : (pmvc.connecting ? 1 : 2), pmVoiceLive(),
-                             pmState.backend, pmState.models, pmState.model]);
+  // a control under a finger (landmine 4).
+  const fp = JSON.stringify([pmThreads.map(t => [t.id, t.title, t.desc, !!t.archived]), pmCurrent,
+                             !!pmBusy, pmBusyTid, !pmvc ? 0 : (pmvc.connecting ? 1 : 2), pmVoiceLive()]);
   if (bar.dataset.pmfp === fp && bar.firstElementChild) {
     if (bar.hidden) { bar.hidden = false; refitTTY(); }
     return;
@@ -13185,11 +13293,10 @@ function renderPmBar(bar, wasHidden) {
   bar.dataset.pmfp = fp;
   bar.innerHTML = '';
   pmThreads.forEach(t => {
-    if (t.archived && !pmArchOpen) return;
+    if (t.archived) return;
     const tab = document.createElement('button');
-    tab.className = 'stab pmtab' + (t.id === pmCurrent ? ' active' : '') + (t.archived ? ' arch' : '');
-    tab.title = t.archived ? 'archived — click to restore'
-                           : ((t.title || 'thread') + (t.desc ? ' — ' + t.desc : ''));
+    tab.className = 'stab pmtab' + (t.id === pmCurrent ? ' active' : '');
+    tab.title = (t.title || 'thread') + (t.desc ? ' — ' + t.desc : '');
     // The thread mid-turn wears the same pulsing LED a busy session does. You can
     // now switch away from a thinking thread, so this is the only thing telling
     // you it's still running (its reply lands in the background).
@@ -13198,11 +13305,9 @@ function renderPmBar(bar, wasHidden) {
     dot.className = 'sdot' + (thinking ? ' busy' : ''); tab.appendChild(dot);
     if (thinking) tab.title = (t.title || 'thread') + ' — thinking…';
     const lbl = document.createElement('span'); lbl.className = 'lbl'; lbl.textContent = t.title || 'new thread'; tab.appendChild(lbl);
-    if (!t.archived) {
-      const x = document.createElement('span'); x.className = 'x'; x.textContent = '✕'; x.title = 'archive';
-      x.onclick = e => { e.stopPropagation(); pmArchive(t.id); };
-      tab.appendChild(x);
-    }
+    const x = document.createElement('span'); x.className = 'x'; x.textContent = '✕'; x.title = 'archive';
+    x.onclick = e => { e.stopPropagation(); pmArchive(t.id); };
+    tab.appendChild(x);
     tab.onclick = () => pmSelect(t.id);
     bar.appendChild(tab);
   });
@@ -13218,19 +13323,6 @@ function renderPmBar(bar, wasHidden) {
   vb.onclick = pmVoiceToggle;
   bar.appendChild(vb);
   ctl('🛠', 'PM debug (prompt, tools, raw data)', () => window.open(PM_BASE + '/debug', '_blank'));
-  // model picker — only meaningful for the bankr backend (claude-code -p drives
-  // its own model). Fed from the cached /api/state (pmRefreshBadge keeps it warm).
-  if ((pmState.backend || 'bankr') === 'bankr' && (pmState.models || []).length) {
-    const sel = document.createElement('select');
-    sel.className = 'pmctl'; sel.title = 'PM model (Bankr brain)';
-    pmState.models.forEach(m => { const o = document.createElement('option'); o.value = m; o.textContent = m; sel.appendChild(o); });
-    if (pmState.model) sel.value = pmState.model;
-    sel.onchange = async e => {
-      const m = e.target.value;
-      try { await pmApi('/api/model', pmPost({ model: m })); pmState.model = m; } catch (err) {}
-    };
-    bar.appendChild(sel);
-  }
   bar.hidden = false;
   if (wasHidden) refitTTY();
 }
@@ -13267,7 +13359,7 @@ async function pmLoadMessages() {
 }
 async function openPM() {
   setView('pm');                       // show immediately (renders current state)
-  pmRefreshBadge();                    // populate pmState → the model picker shows without waiting for the poll
+  pmRefreshBadge();
   try { pmApplyThreads(await pmApi('/api/threads')); } catch (e) { /* controller offline → greeting */ }
   await pmLoadMessages();
   syncComposer();                      // swap the footer box to this thread's draft
@@ -13280,7 +13372,6 @@ async function pmSelect(tid) {
   syncComposer(); syncUrl();
 }
 async function pmNew() {
-  pmArchOpen = false;
   try { pmApplyThreads(await pmApi('/api/thread/new', pmPost({}))); } catch (e) {}
   pmMessages = []; renderPmFeed(); syncComposer(); box.focus();
 }
@@ -13563,11 +13654,6 @@ async function pmRefreshBadge() {
     const st = await pmApi('/api/state'); const n = st.attention_count;
     statusEl.title = 'Fleet PM — ' + (n ? n + ' need you' : 'all clear');
     statusEl.classList.toggle('needs', !!n);
-    // cache model/backend for the PM-bar picker; re-render the bar if it changed
-    const changed = st.model !== pmState.model || (st.models || []).join() !== (pmState.models || []).join()
-                    || st.backend !== pmState.backend;
-    pmState = { models: st.models || [], model: st.model || '', backend: st.backend || 'bankr' };
-    if (changed && currentView() === 'pm') renderSessionBar('pm');
   } catch (e) { statusEl.title = 'Fleet PM (controller offline)'; statusEl.classList.remove('needs'); }
 }
 // #status opens the PM view, or leaves it (back to projects/sessions) if already there.
