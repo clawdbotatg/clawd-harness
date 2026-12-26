@@ -19,6 +19,9 @@ Rules:
 - `text` is what the session gets: the router may fix misheard names, but if its
   version lost words the raw transcript is sent instead.
 - A note's to-dos are added once, whatever else is retried.
+- A reply (`to` = the note that started a session) goes to that session and is never
+  routed. `session()` reads that session for a screen that can't show the harness page
+  (the watch). Both reach only sessions a note started.
 
 Status: queued → working → started | ask | empty | failed | dropped.
 """
@@ -38,6 +41,7 @@ from .verbs import _pkey_of, _warmth
 ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
 FINAL = ("started", "ask", "empty", "failed", "dropped")
 KEEP = 200                      # finished notes kept on disk
+HEAD = "🎙 Voice note (speech to text, so a name may be misheard):"
 SEEN_WAIT_S = 60                # the phone has this long to show a result before Telegram does
 EXT = {"audio/aac": "aac", "audio/mp4": "m4a", "audio/wav": "wav", "audio/x-wav": "wav",
        "audio/webm": "webm", "audio/ogg": "ogg", "audio/mpeg": "mp3"}
@@ -206,7 +210,11 @@ class VoiceNotes:
         for n in sorted(self.notes.values(), key=lambda n: n["at"]):
             if n["status"] in FINAL:
                 continue
-            if n.get("spawning"):         # may or may not have started: his call, never a second spawn
+            if n.get("spawning") and n.get("to"):
+                n.pop("spawning")
+                self._finish(n, "failed", error="The harness restarted while sending this. "
+                                                "Check the session before you retry.")
+            elif n.get("spawning"):         # may or may not have started: his call, never a second spawn
                 n.pop("spawning")
                 self._finish(n, "ask", error="The harness restarted while starting this one. "
                                              "Check for the session before you pick.")
@@ -234,8 +242,9 @@ class VoiceNotes:
                     pass
 
     # ── the phone's side ──────────────────────────────────────────────────
-    def add(self, nid, body, ctype):
-        """Save a recording (or, text/plain, an already-typed note) and queue it."""
+    def add(self, nid, body, ctype, to=""):
+        """Save a recording (or, text/plain, an already-typed note) and queue it.
+        `to`: the note whose session this is a reply to."""
         if not ID_RE.fullmatch(nid or ""):
             return {"error": "bad id"}, 400
         if not body:
@@ -245,6 +254,12 @@ class VoiceNotes:
             if nid in self.notes:                    # a retry of an upload that did land
                 return self.view(self.notes[nid]), 200
             n = {"id": nid, "at": time.time(), "status": "queued", "raw": "", "text": ""}
+            if to:
+                first = self.notes.get(to) or {}
+                first = self.notes.get(first.get("to")) or first      # a reply to a reply
+                if not first.get("cid"):
+                    return {"error": "that note has no session"}, 404
+                n.update(to=first["id"], kind="reply")
             if ctype == "text/plain":
                 n["raw"] = body.decode("utf-8", "replace").strip()
             elif ctype in EXT:
@@ -280,7 +295,7 @@ class VoiceNotes:
         with self.lock:
             rows = sorted(self.notes.values(), key=lambda n: -n["at"])
             waiting = [self.view(n) for n in rows if n["status"] in ("ask", "failed")]
-            recent = [self.view(n) for n in rows if n["status"] == "started"][:10]
+            recent = [self.view(n) for n in rows if n["status"] == "started" and not n.get("to")][:10]
         return {"waiting": waiting, "recent": recent,
                 "projects": [{"key": k, "name": v} for k, v in SPECIAL.items()] +
                             [{"key": p["key"], "name": p["name"]} for p in self.projects()]}
@@ -303,6 +318,8 @@ class VoiceNotes:
             elif action == "pick":
                 if n["status"] not in ("ask", "failed", "started"):
                     return {"error": "still working on it"}, 409
+                if n.get("to") and n["status"] == "started":
+                    return {"error": "a reply can't be moved"}, 409
                 if n["status"] == "started" and n.get("key") == key:
                     return self.view(n), 200         # a second tap on the same pick
                 if key not in SPECIAL and not any(p["key"] == key for p in self.projects()):
@@ -313,6 +330,63 @@ class VoiceNotes:
                 return {"error": "bad action"}, 400
             self._save(n)
             return self.view(n), 200
+
+    # ── the session a note started ────────────────────────────────────────
+    def _target(self, nid):
+        """(client, the session's row, the note) for a note or a reply; else an error string."""
+        with self.lock:
+            n = self.notes.get(nid) or {}
+            n = self.notes.get(n.get("to")) or n
+            mid, cid = n.get("machine"), n.get("cid")
+        if not cid:
+            return None, None, "That note has no session."
+        c = self.verbs.clients.get(mid)
+        st = c.state() if c else {}
+        if not st.get("connected"):
+            return None, None, f"{mid} is offline."
+        s = next((x for x in st["sessions"] if x.get("cid") == cid), None)
+        return (c, s, n) if s else (None, None, "That session is closed.")
+
+    def session(self, nid):
+        """What that session has said, small enough for a watch."""
+        c, s, n = self._target(nid)
+        if not c:
+            return {"error": n}, 409 if self.notes.get(nid) else 404
+        r = c.transcript_tail(s["cid"], n=50, chars=2000)
+        if not isinstance(r, dict) or r.get("error"):
+            return {"error": (r or {}).get("error") or "no reply from the machine"}, 502
+        turns = []
+        for ev in r.get("events") or []:
+            who, text = ev.get("role"), (ev.get("text") or "").strip()
+            if who not in ("user", "assistant") or not text:
+                continue
+            if who == "user" and HEAD in text:
+                text = n["text"]                     # his words, not our wrapper
+            turns.append({"who": "you" if who == "user" else "claude", "text": text})
+        # the events are cut at 2000 chars; the last answer is known whole
+        full = ((c.state().get("last_answer") or {}).get(s["cid"]) or "").strip()
+        if turns and turns[-1]["who"] == "claude" and len(full) > 2000 and full.startswith(turns[-1]["text"][:200]):
+            turns[-1]["text"] = full[:8000]
+        return {"id": n["id"], "title": s.get("title") or "", "project": n.get("project") or "",
+                "status": s.get("status") or "idle", "tool": s.get("tool") or "",
+                "blocked": s.get("blocked_on") or "", "turns": turns[-12:]}, 200
+
+    def _reply(self, n):
+        c, s, first = self._target(n["to"])
+        if not c:
+            return self._finish(n, "failed", error=first)
+        if s.get("status") == "blocked":             # typed text would answer the open menu
+            return self._finish(n, "failed", error="It's waiting on a choice. Answer that in the harness first.")
+        n["text"] = n["raw"]
+        with self.lock:
+            n["spawning"] = True
+            self._save(n)
+        said = self.verbs.ask(first["machine"], first["cid"], n["text"], confirm=True)
+        n.pop("spawning", None)
+        if not said.get("ok"):
+            return self._finish(n, "failed", error=said.get("error") or said.get("blocked") or "It didn't go through.")
+        n.update({k: first[k] for k in ("project", "machine", "url", "path") if first.get(k)})
+        self._finish(n, "started")
 
     # ── projects ──────────────────────────────────────────────────────────
     def projects(self):
@@ -443,6 +517,10 @@ class VoiceNotes:
                 self._save(n)
         if not _tokens(n["raw"]):
             return self._finish(n, "empty")
+        if n.get("to"):
+            if not key:
+                return self._reply(n)
+            n.pop("to")                              # it couldn't be sent there: he picked a new place
         if not key:
             got = self.route(n["raw"], projects)
             names = {**SPECIAL, **{p["key"]: p["name"] for p in projects}}
@@ -508,7 +586,7 @@ class VoiceNotes:
         raise RuntimeError("No machine is online.")
 
     def _message(self, n, question):
-        head = "🎙 Voice note (speech to text, so a name may be misheard):\n\n" + n["text"]
+        head = HEAD + "\n\n" + n["text"]
         if question and n.get("answer"):
             head += ("\n\nHis phone already showed this quick answer, from memory: \"" + n["answer"] +
                      "\"\nDouble-check it and tell him if it's right.")

@@ -281,11 +281,13 @@ TODO_BRIDGE_FILE = Path(os.environ.get("FLEET_TODO_BRIDGE_FILE") or (HERE / ".cl
 
 
 # 🎙 voice notes: the phone app's own credential. It can add a note, read notes
-# and answer "which project?" — nothing else on the relay. Provisioned by hand
+# answer "which project?", and read or reply to a session a note started — nothing
+# else on the relay. Provisioned by hand
 # (it also goes into the app build), so no file = no route.
 VOICE_TOKEN_FILE = Path(os.environ.get("FLEET_VOICE_TOKEN_FILE") or (HERE / ".clawd-fleet.voice.token"))
 # (Not /voice/*: nginx on the box sends that prefix to the phone-call service.)
-VOICE_ROUTES = {("POST", "/notes/add"), ("GET", "/notes/one"), ("GET", "/notes"), ("POST", "/notes/act")}
+VOICE_ROUTES = {("POST", "/notes/add"), ("GET", "/notes/one"), ("GET", "/notes"), ("POST", "/notes/act"),
+                ("GET", "/notes/session")}
 
 
 def _voice_token():

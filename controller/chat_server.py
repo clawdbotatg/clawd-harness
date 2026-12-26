@@ -146,13 +146,14 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
                 qs = self.path.split("?", 1)[1] if "?" in self.path else ""
                 tid = (parse_qs(qs).get("id") or [None])[0]
                 return self._send(200, router.thread_messages(tid))
-            if path in ("/api/notes", "/api/notes/one"):   # 🎙 voice notes (voicenotes.py)
+            if path in ("/api/notes", "/api/notes/one", "/api/notes/session"):   # 🎙 voice notes (voicenotes.py)
                 if not voicenotes:
                     return self._send(503, {"error": "voice notes unavailable"})
                 if path == "/api/notes":
                     return self._send(200, voicenotes.list())
                 qs = self.path.split("?", 1)[1] if "?" in self.path else ""
-                body, code = voicenotes.get((parse_qs(qs).get("id") or [""])[0])
+                read = voicenotes.session if path == "/api/notes/session" else voicenotes.get
+                body, code = read((parse_qs(qs).get("id") or [""])[0])
                 return self._send(code, body)
             if path == "/api/voice/lore":
                 # One clawd-md knowledge-base page for the voice model's
@@ -190,7 +191,8 @@ def make_handler(router, verbs, guard, backend_getter, reactor=None, mcp=None,
                     return self._send(503, {"error": "voice notes unavailable"})
                 qs = self.path.split("?", 1)[1] if "?" in self.path else ""
                 body, code = voicenotes.add((parse_qs(qs).get("id") or [""])[0],
-                                            raw if n else b"", self.headers.get("Content-Type"))
+                                            raw if n else b"", self.headers.get("Content-Type"),
+                                            to=(parse_qs(qs).get("to") or [""])[0])
                 return self._send(code, body)
             try:
                 data = json.loads(raw.decode() or "{}")

@@ -213,6 +213,33 @@ def run():
               got["answer"] == "Little Rock." and v.calls[0] == ("spawn", "heart", "t3")
               and "Little Rock." in v.calls[1][3] and "Double-check" in v.calls[1][3])
 
+        # the watch: read that session, and reply to it
+        heart = v.clients["heart"]
+        row = {"cid": "c1", "pid": "t3", "title": "Arkansas", "status": "idle"}
+        long = "Yes. " + "x" * 3000
+        heart.st.update(last_answer={"c1": long})
+        heart.transcript_tail = lambda cid, n, chars: {"events": [
+            {"role": "user", "text": v.calls[1][3]}, {"role": "tool_result", "results": ["no"]},
+            {"role": "assistant", "text": long[:2000]}]}
+        check("a session that isn't there any more says so", vn.session(NID)[1] == 409)
+        heart.st["sessions"].append(row)
+        got, code = vn.session(NID)
+        check("the session reads as his words and the whole answer", code == 200 and got["turns"] == [
+            {"who": "you", "text": "What is the capital of Arkansas?"}, {"who": "claude", "text": long}])
+        n0 = len(v.calls)
+        out, code = vn.add("reply-001", b"and of texas", "text/plain", to=NID)
+        vn.process("reply-001")
+        check("a reply goes to that session, unrouted", code == 202 and
+              v.calls[n0:] == [("ask", "heart", "c1", "and of texas")] and vn.get("reply-001")[0]["kind"] == "reply")
+        check("a sent reply can't be moved (that would close the session)", vn.act("reply-001", "pick", "@question")[1] == 409)
+        check("a reply isn't listed as its own note", [r["id"] for r in vn.list()["recent"]] == [NID])
+        row["status"] = "blocked"
+        vn.add("reply-002", b"yes", "text/plain", to="reply-001")
+        vn.process("reply-002")
+        check("a reply never answers an open menu",
+              vn.get("reply-002")[0]["status"] == "failed" and len(v.calls) == n0 + 1)
+        check("a reply to a note with no session is refused", vn.add("reply-003", b"x", "text/plain", to="nope")[1] == 404)
+
     check("rules", apply_rules("on chain eth, skills", [("on chain", "onchain"), ("eth skills", "ethskills")])
           == "onchain ethskills")
     assert Verbs

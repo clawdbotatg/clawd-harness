@@ -446,7 +446,9 @@ step 8**.
 The phone's Action Button records (clawd-dictate `ios/Harness/Voice`), then
 uploads to the relay: `POST /notes/add?id=<uuid>` (audio, or `text/plain`),
 `GET /notes/one?id=`, `GET /notes`, `POST /notes/act`
-`{id, action: pick|drop|retry|seen, key}`. Bearer token from
+`{id, action: pick|drop|retry|seen, key}`. For the watch, which can't show the
+harness page: `GET /notes/session?id=` reads the session a note started and
+`POST /notes/add?id=<uuid>&to=<note id>` replies to it. Bearer token from
 `fleet/.clawd-fleet.voice.token` (no file = no route); it opens nothing else.
 
 `controller/voicenotes.py` saves the recording, transcribes it with Deepgram

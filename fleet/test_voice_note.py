@@ -65,6 +65,8 @@ try:
     check("refusals never reach the controller", seen, [])
     check("upload goes through", http("POST", "/notes/add?id=abc", b"\xff\xf1aud", "voice-test"), 202)
     check("…with its bytes, type and id", seen[-1], ("POST", "/api/notes/add?id=abc", "audio/aac", b"\xff\xf1aud"))
+    check("reading a note's session goes through", http("GET", "/notes/session?id=abc", tok="voice-test"), 202)
+    check("…but not as a POST", http("POST", "/notes/session?id=abc", b"x", "voice-test"), 404)
     check("other controller paths are not reachable", http("POST", "/notes/try", b"{}", "voice-test"), 404)
     check("the token opens nothing else", http("GET", "/pm/api/state", tok="voice-test"), 401)
 finally:
