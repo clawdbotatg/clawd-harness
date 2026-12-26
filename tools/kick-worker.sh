@@ -3,10 +3,10 @@
 # by spawning a claude session on that box (via the PM API on the relay) and
 # asking it to do the restart. Usage:
 #   tools/kick-worker.sh clawd-leftclaw
-# Needs ssh access to the relay (ubuntu@174.129.67.164). Safe to re-run.
+# Needs ssh access to the relay (ssh alias `zkllmapi`, or RELAY=user@host). Safe to re-run.
 set -euo pipefail
 M="${1:?usage: kick-worker.sh <machine-id>}"
-RELAY="ubuntu@174.129.67.164"
+RELAY="${RELAY:-zkllmapi}"
 API="http://127.0.0.1:8799/api/tool"
 
 pm() {  # pm <json-payload-on-stdin> — POST one PM tool call through the relay

@@ -22,6 +22,9 @@ The existing bridges (`clawd-tg-claude`, `clawd-web-claude`) drive `claude -p
 draws from a separate metered Agent SDK credit pool** at full API rates. The
 **interactive TUI** (`claude` with no `-p`) keeps drawing on your Max
 subscription — so this runs the real interactive session and mirrors it.
+(Since then `claude -p` has run on the subscription here: the TLDR and the PM
+use it, see [`docs/TLDR-VOICE.md`](docs/TLDR-VOICE.md). The interactive session
+stays because it is the real TUI, with its menus, resume and scrollback.)
 
 The catch with interactive mode is the TUI emits spinner frames, ANSI colors, and
 cursor moves. **We never parse that.** The channels are decoupled:

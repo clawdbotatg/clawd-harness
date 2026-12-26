@@ -71,11 +71,13 @@ included Fable use ends at about **half** its weekly window — five walls in a
 row landed at 7d 51–56%. The router only read the weekly number, called that
 pool cool, and kept every session on it until the CLI asked "switch models or
 continue on usage credits?" in each one. "Continue" there is **paid** (usage
-credits), not the subscription. Now the poller asks for Fable on every poll
-and reads the allowance itself (`7d fable` on the account card, from the
+credits), not the subscription. Now, for a **token account**, the poller asks
+for Fable on every poll and reads the allowance itself (`7d fable` on the account card, from the
 `7d_oi` response headers). It counts like any other window: at `SUB_HOT`
 (97%) the pool gets no new sessions and idle ones move off, **before** the
-dialog. If the dialog still shows up, any wording of it moves the session.
+dialog. A plan with only a browser login has no Fable probe: its Fable wall is
+learned from the dialog. If the dialog shows up, any wording of it moves the
+session.
 Promise: **you should never have to answer that dialog while another
 subscription has Fable left.** If you do, it's a bug — bring the log line.
 Money guard that needs no code: turn usage credits off for the org at
@@ -357,7 +359,7 @@ at the first natural refresh (~8 h after the day's sign-ins); it either logs
 Deploy contract: `git push` → worker machines self-update (~5 min; server.py
 changes wait for idle sessions before the graceful restart) → the relay box
 pulls itself (~3 min, `clawd-fleet-pull.timer`; by hand:
-`ssh ubuntu@174.129.67.164 'cd ~/clawd-harness && git pull'`) → **hard-reload the h.atg.link tab**
+`ssh zkllmapi 'cd ~/clawd-harness && git pull'`) → **hard-reload the h.atg.link tab**
 (an open tab never refetches by itself).
 
 ## Root cause v3 (2026-07-11): the 429 wall — v2's curl never worked once
